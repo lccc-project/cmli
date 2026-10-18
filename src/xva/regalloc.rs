@@ -1,12 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    compiler::Compiler,
-    intern::Symbol,
-    mach::Register,
-    xva::{
-        XvaBasicBlock, XvaBlockBody, XvaCategory, XvaDest, XvaFunction, XvaOperand, XvaRegister,
-        XvaStatement,
+    compiler::Compiler, intern::Symbol, mach::Register, xva::{
+        XvaBasicBlock, XvaBlockBody, XvaCategory, XvaDest, XvaFile, XvaFunction, XvaOperand, XvaRegister, XvaStatement,
     },
 };
 
@@ -210,5 +206,13 @@ impl<'a> RegAllocator<'a> {
                 break;
             }
         }
+    }
+}
+
+pub fn process_file(file: &mut XvaFile, compiler: &dyn Compiler) {
+    for func in &mut file.functions {
+        let mut alloc = RegAllocator::new(compiler, &mut func.body);
+
+        alloc.process_function();
     }
 }
