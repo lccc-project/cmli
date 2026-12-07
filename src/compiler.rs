@@ -174,7 +174,7 @@ impl<C: CompilerSpec> Compiler for C {
             XvaStatement::Noop(NoopKind::Normal) => {}
 
             XvaStatement::Write(_, ty, _) => {
-                if ty.size > 0 {
+                if ty.size() > 0 {
                     self.lower_mce(xva, mmode, context, &frame.features);
                 }
             }

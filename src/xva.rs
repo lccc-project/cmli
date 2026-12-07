@@ -1,7 +1,15 @@
 use std::num::NonZero;
 
 use crate::{
-    compiler::{Compiler, CompilerContext}, file::{File, Section, SectionPermissions, SymDecl, SymDef, SymbolType, SymbolVisibility}, fmt::pretty_print_list, instr::{Address, AddressKind, Instruction, MemoryOperand, Operand, RegisterKind, RelocSym}, intern::Symbol, mach::{FeatureSet, Machine, MachineMode, Register, Regset}, reloc::RelocValue, traits::{AsId, IdType as _, IntoId}, xva,
+    compiler::{Compiler, CompilerContext},
+    file::{File, Section, SectionPermissions, SymDecl, SymDef, SymbolType, SymbolVisibility},
+    fmt::pretty_print_list,
+    instr::{Address, AddressKind, Instruction, MemoryOperand, Operand, RegisterKind, RelocSym},
+    intern::Symbol,
+    mach::{FeatureSet, Machine, MachineMode, Register, Regset},
+    reloc::RelocValue,
+    traits::{AsId, IdType as _, IntoId},
+    xva,
 };
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -557,24 +565,39 @@ impl core::fmt::Display for ShiftBehaviour {
 }
 
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
-pub struct XvaType {
-    pub size: u64,
-    pub align: u64,
-    pub category: XvaCategory,
-}
+pub struct XvaType(u64);
 
 impl XvaType {
-    pub const VOID: Self = Self {size: 0, align: 1, category: XvaCategory::Null};
+    pub const VOID: Self = Self(0);
+
+    pub const fn new(size: u64, align: u32, category: XvaCategory) -> Self {
+        assert!(align.is_power_of_two(), "Alignment must be a power of 2");
+        assert!(size <= 0xF_FFFF_FFFF_FFFF, "Size cannot exceed 2^52");
+
+        Self(size << 6 | ((align.trailing_zeros() as u64) << 58) | (category.encode() as u64))
+    }
+
+    pub const fn size(&self) -> u64 {
+        (self.0 >> 5) & 0xF_FFFF_FFFF_FFFF
+    }
+
+    pub const fn align(&self) -> u32 {
+        1 << ((self.0 >> 58) as u32)
+    }
+
+    pub const fn category(&self) -> XvaCategory {
+        XvaCategory::decode((self.0 & 0x3F) as u8)
+    }
 }
 
 impl core::fmt::Display for XvaType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.category.fmt(f)?;
+        self.category().fmt(f)?;
 
         f.write_str("{size: ")?;
-        self.size.fmt(f)?;
+        self.size().fmt(f)?;
         f.write_str(", align: ")?;
-        self.align.fmt(f)?;
+        self.align().fmt(f)?;
         f.write_str("}")
     }
 }
@@ -590,6 +613,60 @@ pub enum XvaCategory {
     VectorFloat,
     Aggregate,
     Custom(RegisterKind),
+}
+
+impl XvaCategory {
+    const fn encode(&self) -> u8 {
+        match self {
+            XvaCategory::Null => 0,
+            XvaCategory::Condition => 1,
+            XvaCategory::Int => 2,
+            XvaCategory::Float => 3,
+            XvaCategory::VectorAny => 8,
+            XvaCategory::VectorInt => 10,
+            XvaCategory::VectorFloat => 11,
+            XvaCategory::Aggregate => 7,
+            XvaCategory::Custom(r) => match r {
+                RegisterKind::GeneralPurpose => 0x40,
+                RegisterKind::IntegerOnly => 0x41,
+                RegisterKind::AddressOnly => 0x42,
+                RegisterKind::ScalarFp => 0x43,
+                RegisterKind::VectorAny => 0x44,
+                RegisterKind::VectorInt => 0x45,
+                RegisterKind::VectorFloat => 0x47,
+                RegisterKind::VectorBit => 0x46,
+                RegisterKind::System => 0x48,
+                RegisterKind::ConditionCode => 0x49,
+                RegisterKind::Special => 0x4A,
+                RegisterKind::AddressSegment => 0x4B,
+            },
+        }
+    }
+
+    const fn decode(val: u8) -> XvaCategory {
+        match val {
+            0 => Self::Null,
+            1 => Self::Condition,
+            2 => Self::Int,
+            3 => Self::Float,
+            7 => Self::Aggregate,
+            8 => Self::VectorAny,
+            10 => Self::VectorInt,
+            11 => Self::VectorFloat,
+            0x40 => XvaCategory::Custom(RegisterKind::GeneralPurpose),
+            0x41 => XvaCategory::Custom(RegisterKind::IntegerOnly),
+            0x42 => XvaCategory::Custom(RegisterKind::AddressOnly),
+            0x43 => XvaCategory::Custom(RegisterKind::ScalarFp),
+            0x44 => XvaCategory::Custom(RegisterKind::VectorAny),
+            0x45 => XvaCategory::Custom(RegisterKind::VectorInt),
+            0x47 => XvaCategory::Custom(RegisterKind::VectorBit),
+            0x48 => XvaCategory::Custom(RegisterKind::System),
+            0x49 => XvaCategory::Custom(RegisterKind::ConditionCode),
+            0x4A => XvaCategory::Custom(RegisterKind::Special),
+            0x4B => XvaCategory::Custom(RegisterKind::AddressSegment),
+            _ => panic!("Illegal Category Encoding"),
+        }
+    }
 }
 
 impl core::fmt::Display for XvaCategory {
@@ -631,31 +708,31 @@ impl XvaRegister {
     pub fn size(&self, mach: &dyn Machine, mode: MachineMode) -> u64 {
         match self {
             Self::Physical(r) => mach.registers().register_size(*r, mode) as u64,
-            Self::Virtual(v) => v.ty.size,
+            Self::Virtual(v) => v.ty.size(),
         }
     }
 
-    pub fn align(&self, mach: &dyn Machine, mode: MachineMode) -> u64 {
+    pub fn align(&self, mach: &dyn Machine, mode: MachineMode) -> u32 {
         match self {
-            Self::Physical(r) => mach.registers().register_align(*r, mode) as u64,
-            Self::Virtual(v) => v.ty.align,
+            Self::Physical(r) => mach.registers().register_align(*r, mode) as u32,
+            Self::Virtual(v) => v.ty.align(),
         }
     }
 
     pub fn category(&self, mach: &dyn Machine, mode: MachineMode) -> XvaCategory {
         match self {
             Self::Physical(r) => mach.registers().register_category(*r, mode),
-            Self::Virtual(v) => v.ty.category,
+            Self::Virtual(v) => v.ty.category(),
         }
     }
 
     pub fn ty(&self, mach: &dyn Machine, mode: MachineMode) -> XvaType {
         match self {
-            Self::Physical(r) => XvaType {
-                size: mach.registers().register_size(*r, mode) as u64,
-                align: mach.registers().register_align(*r, mode) as u64,
-                category: mach.registers().register_category(*r, mode),
-            },
+            Self::Physical(r) => XvaType::new(
+                mach.registers().register_size(*r, mode) as u64,
+                mach.registers().register_align(*r, mode),
+                mach.registers().register_category(*r, mode),
+            ),
             Self::Virtual(v) => v.ty,
         }
     }
@@ -931,7 +1008,7 @@ impl core::fmt::Display for XvaSection {
                     XvaSectionType::ReadOnly => f.write_str("(rodata)"),
                     XvaSectionType::ReadWrite => f.write_str("(readwrite)"),
                 }
-            },
+            }
             XvaSection::PrivateText => f.write_str("private"),
             XvaSection::Common => f.write_str("common"),
             XvaSection::TlsData => f.write_str("tls data"),
@@ -977,10 +1054,10 @@ impl<'a> core::fmt::Display for PrettyPrinter<'a, XvaObjectDef> {
                     }
                     f.write_fmt(format_args!("{b:02x}"))?;
                 }
-            },
+            }
             XvaObjectBody::Space(n) => {
                 f.write_fmt(format_args!("\n\tspace {n}"))?;
-            },
+            }
         }
 
         f.write_str("\nend def ")?;
@@ -1000,22 +1077,43 @@ use crate::fmt::PrettyPrinter;
 pub mod opt;
 pub mod regalloc;
 
-
 impl XvaFile {
-
     fn xva_section_to_name(section: XvaSection, sym_name: Symbol) -> (SectionPermissions, Symbol) {
         match section {
-            XvaSection::Text => (SectionPermissions::EXEC | SectionPermissions::READ, Symbol::intern(".text")),
+            XvaSection::Text => (
+                SectionPermissions::EXEC | SectionPermissions::READ,
+                Symbol::intern(".text"),
+            ),
             XvaSection::RoData => (SectionPermissions::READ, Symbol::intern(".rodata")),
-            XvaSection::Data => (SectionPermissions::WRITE | SectionPermissions::READ, Symbol::intern(".data")),
-            XvaSection::Bss => (SectionPermissions::WRITE | SectionPermissions::READ, Symbol::intern(".bss")),
-            XvaSection::Explicit(name, ty) => (match ty {
-                XvaSectionType::ReadOnly => SectionPermissions::READ,
-                XvaSectionType::ReadWrite => SectionPermissions::WRITE | SectionPermissions::READ,
-            }, name),
-            XvaSection::PrivateText => (SectionPermissions::EXEC | SectionPermissions::READ, Symbol::intern(format!(".text.{sym_name}"))),
-            XvaSection::Common => (SectionPermissions::WRITE | SectionPermissions::READ, Symbol::intern("COMMON")),
-            XvaSection::TlsData => (SectionPermissions::WRITE | SectionPermissions::READ, Symbol::intern(".tdata")),
+            XvaSection::Data => (
+                SectionPermissions::WRITE | SectionPermissions::READ,
+                Symbol::intern(".data"),
+            ),
+            XvaSection::Bss => (
+                SectionPermissions::WRITE | SectionPermissions::READ,
+                Symbol::intern(".bss"),
+            ),
+            XvaSection::Explicit(name, ty) => (
+                match ty {
+                    XvaSectionType::ReadOnly => SectionPermissions::READ,
+                    XvaSectionType::ReadWrite => {
+                        SectionPermissions::WRITE | SectionPermissions::READ
+                    }
+                },
+                name,
+            ),
+            XvaSection::PrivateText => (
+                SectionPermissions::EXEC | SectionPermissions::READ,
+                Symbol::intern(format!(".text.{sym_name}")),
+            ),
+            XvaSection::Common => (
+                SectionPermissions::WRITE | SectionPermissions::READ,
+                Symbol::intern("COMMON"),
+            ),
+            XvaSection::TlsData => (
+                SectionPermissions::WRITE | SectionPermissions::READ,
+                Symbol::intern(".tdata"),
+            ),
         }
     }
 
@@ -1023,34 +1121,35 @@ impl XvaFile {
         match section {
             XvaSection::Common => SymbolType::Common,
             XvaSection::TlsData => SymbolType::Tls,
-            _ => SymbolType::Object
+            _ => SymbolType::Object,
         }
     }
 
-    pub fn write_to_file(&self, file: &mut File, mach: &dyn Machine, mode: MachineMode) -> std::io::Result<()> {
+    pub fn write_to_file(
+        &self,
+        file: &mut File,
+        mach: &dyn Machine,
+        mode: MachineMode,
+    ) -> std::io::Result<()> {
         for obj in &self.weak_decls {
             file.define_symbol(*obj, || crate::file::SymDecl::ExternWeak(None));
         }
 
         for obj in &self.objects {
             let (perms, sect) = Self::xva_section_to_name(obj.section, obj.label);
-            let section = file.get_or_create_section(sect, |name | {
-                match obj.section {
-                    
-                    XvaSection::Bss |
-                    XvaSection::Common => Section::create_bss(name),
-                    XvaSection::Text |
-                    XvaSection::RoData |
-                    XvaSection::Data |
-                    XvaSection::Explicit(_, _) | 
-                    XvaSection::PrivateText => Section::create_data(name, perms),
-                    
-                    XvaSection::TlsData => Section::create_tls(name),
-                }
+            let section = file.get_or_create_section(sect, |name| match obj.section {
+                XvaSection::Bss | XvaSection::Common => Section::create_bss(name),
+                XvaSection::Text
+                | XvaSection::RoData
+                | XvaSection::Data
+                | XvaSection::Explicit(_, _)
+                | XvaSection::PrivateText => Section::create_data(name, perms),
+
+                XvaSection::TlsData => Section::create_tls(name),
             });
 
             section.require_permissions(perms)?;
-            section.align_section(obj.ty.align as usize)?;
+            section.align_section(obj.ty.align() as usize)?;
 
             let offset = section.offset();
 
@@ -1063,37 +1162,43 @@ impl XvaFile {
                 XvaObjectBody::Space(n) => section.write_zeros(*n)?,
             }
 
-            file.define_symbol(obj.label, || SymDecl::Def(SymDef{
-                offset: offset,
-                section: sect,
-                ty: Self::xva_section_to_obj_type(obj.section),
-                size: obj.ty.size as usize,
-                linkage: match obj.linkage {
-                    Linkage::External => crate::file::SymbolLinkage::Global,
-                    Linkage::Internal => crate::file::SymbolLinkage::Local,
-                    Linkage::Weak => crate::file::SymbolLinkage::Weak,
-                },
-                // TODO: Better
-                visibility: match obj.linkage {
-                    Linkage::External => SymbolVisibility::DefaultGlobal,
-                    Linkage::Internal => SymbolVisibility::DsoLocal,
-                    Linkage::Weak => SymbolVisibility::Interposeable,
-                },
-                flags: 0,
-            }));
+            file.define_symbol(obj.label, || {
+                SymDecl::Def(SymDef {
+                    offset: offset,
+                    section: sect,
+                    ty: Self::xva_section_to_obj_type(obj.section),
+                    size: obj.ty.size() as usize,
+                    linkage: match obj.linkage {
+                        Linkage::External => crate::file::SymbolLinkage::Global,
+                        Linkage::Internal => crate::file::SymbolLinkage::Local,
+                        Linkage::Weak => crate::file::SymbolLinkage::Weak,
+                    },
+                    // TODO: Better
+                    visibility: match obj.linkage {
+                        Linkage::External => SymbolVisibility::DefaultGlobal,
+                        Linkage::Internal => SymbolVisibility::DsoLocal,
+                        Linkage::Weak => SymbolVisibility::Interposeable,
+                    },
+                    flags: 0,
+                })
+            });
         }
 
         let encoder = mach.as_encoder();
 
         for func in &self.functions {
-
             let Some(encoder) = encoder else {
-                return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Cannot encode a function on this target"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Cannot encode a function on this target",
+                ));
             };
 
             let (_, sect) = Self::xva_section_to_name(func.section, func.label);
-            let section = file.get_or_create_section(sect, |name | Section::create_data(name, SectionPermissions::READ | SectionPermissions::EXEC));
-        
+            let section = file.get_or_create_section(sect, |name| {
+                Section::create_data(name, SectionPermissions::READ | SectionPermissions::EXEC)
+            });
+
             section.require_permissions(SectionPermissions::EXEC)?;
             encoder.align_instruction(section)?;
 
@@ -1116,47 +1221,51 @@ impl XvaFile {
                             match stmt {
                                 XvaStatement::RawInstr(instr) => {
                                     cur_offset += encoder.encode_instr(section, instr, mode)?;
-                                },
-                                XvaStatement::OptGate(_, _) |
-                                XvaStatement::EndOptGate(_) |
-                                XvaStatement::Noop(_) |
-                                XvaStatement::Use(_, _) => {},
-                                _ => panic!("Complex XVA not adjusted in ")
+                                }
+                                XvaStatement::OptGate(_, _)
+                                | XvaStatement::EndOptGate(_)
+                                | XvaStatement::Noop(_)
+                                | XvaStatement::Use(_, _) => {}
+                                _ => panic!("Complex XVA not adjusted in "),
                             }
                         }
-                    },
+                    }
                 }
             }
 
-            file.define_symbol(func.label, || SymDecl::Def(SymDef{
-                offset: offset,
-                section: sect,
-                ty: SymbolType::Function, // make this support ifunc eventually
-                size: cur_offset as usize,
-                linkage: match func.linkage {
-                    Linkage::External => crate::file::SymbolLinkage::Global,
-                    Linkage::Internal => crate::file::SymbolLinkage::Local,
-                    Linkage::Weak => crate::file::SymbolLinkage::Weak,
-                },
-                // TODO: Better
-                visibility: match func.linkage {
-                    Linkage::External => SymbolVisibility::DefaultGlobal,
-                    Linkage::Internal => SymbolVisibility::DsoLocal,
-                    Linkage::Weak => SymbolVisibility::Interposeable,
-                },
-                flags: 0,
-            }));
+            file.define_symbol(func.label, || {
+                SymDecl::Def(SymDef {
+                    offset: offset,
+                    section: sect,
+                    ty: SymbolType::Function, // make this support ifunc eventually
+                    size: cur_offset as usize,
+                    linkage: match func.linkage {
+                        Linkage::External => crate::file::SymbolLinkage::Global,
+                        Linkage::Internal => crate::file::SymbolLinkage::Local,
+                        Linkage::Weak => crate::file::SymbolLinkage::Weak,
+                    },
+                    // TODO: Better
+                    visibility: match func.linkage {
+                        Linkage::External => SymbolVisibility::DefaultGlobal,
+                        Linkage::Internal => SymbolVisibility::DsoLocal,
+                        Linkage::Weak => SymbolVisibility::Interposeable,
+                    },
+                    flags: 0,
+                })
+            });
 
             for (label, offset) in label_offsets {
-                file.define_symbol(func.label, || SymDecl::Def(SymDef{
-                offset: offset,
-                section: sect,
-                ty: SymbolType::Function, // make this support ifunc eventually
-                size: cur_offset as usize,
-                linkage: crate::file::SymbolLinkage::Local,
-                visibility: SymbolVisibility::DsoLocal,
-                flags: 0,
-            }));
+                file.define_symbol(func.label, || {
+                    SymDecl::Def(SymDef {
+                        offset: offset,
+                        section: sect,
+                        ty: SymbolType::Function, // make this support ifunc eventually
+                        size: cur_offset as usize,
+                        linkage: crate::file::SymbolLinkage::Local,
+                        visibility: SymbolVisibility::DsoLocal,
+                        flags: 0,
+                    })
+                });
             }
         }
 

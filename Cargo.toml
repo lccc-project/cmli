@@ -13,6 +13,9 @@ paste = "1.0.15"
 bitflags = "2.10.0"
 bitfield-struct = "0.13.0"
 indexmap = "2.14.2"
+fake-enum = "0.1.4"
+bytemuck = { version = "1.25.2", features = ["latest_stable_rust"] }
+uuid = { version = "1.29.0", default-features = false }
 
 [workspace]
 members = ["cmli-proc-macro"]
@@ -27,8 +30,9 @@ default = ["default-archs","default-formats", "xva"]
 default-archs = ["x86"]
 all-archs = ["default-archs", "skyarch", "w65"]
 
-default-formats = []
+default-formats = ["elf"]
 all-formats = ["default-formats"]
+elf = []
 
 xva = []
 asm = []

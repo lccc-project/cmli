@@ -33,10 +33,13 @@
     macro_metavar_expr_concat,
     stmt_expr_attributes,
     iter_advance_by,
-    debug_closure_helpers,
     const_convert,
     formatting_options,
-    try_as_dyn
+    try_as_dyn,
+    associated_type_defaults,
+    negative_impls,
+    const_ops,
+    str_from_raw_parts
 )]
 // #![deny(missing_docs)]
 
@@ -67,5 +70,5 @@ pub mod helpers;
 
 pub mod reloc;
 
-pub mod reader;
 pub mod file;
+pub mod reader;

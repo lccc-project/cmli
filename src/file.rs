@@ -1,4 +1,4 @@
-use std::{io::{ErrorKind, Result, Write}, num::NonZero};
+use std::{any::Any, io::{ErrorKind, Result, Write}, num::NonZero};
 
 use bitflags::bitflags;
 use indexmap::IndexMap;
@@ -439,7 +439,7 @@ impl File {
     pub fn define_symbol(&mut self, name: Symbol, f: impl FnOnce()->SymDecl) -> &mut SymDecl {
         if let Some(sym) = self.symbols.get_mut(&name) {
             match sym {
-                SymDecl::Def(sym_def) => {},
+                SymDecl::Def(_) => {},
                 _ => *sym = f(),
             }
             unsafe { &mut *(sym as *mut SymDecl)}
@@ -466,5 +466,40 @@ impl core::fmt::Display for File {
 
         Ok(())
 
+    }
+}
+
+#[macro_use]
+pub mod misc;
+
+#[cfg(feature = "elf")]
+pub mod elf;
+
+
+pub trait BinaryFile: Any{ 
+    fn format(&self) -> &dyn Format;
+}
+
+pub trait Format: 'static + Sync {
+    fn ident(&self) -> &'static str;
+}
+
+impl core::fmt::Debug for dyn Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.ident())
+    }
+}
+
+impl core::cmp::PartialEq for dyn Format {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self, other)
+    }
+}
+
+impl core::cmp::Eq for dyn Format {}
+
+impl core::hash::Hash for dyn Format {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        core::ptr::hash(self, state)
     }
 }
