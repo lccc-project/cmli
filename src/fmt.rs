@@ -9,6 +9,15 @@ pub struct PrettyPrinter<'a, T>(
     pub(crate) MachineMode,
 );
 
+impl<'a, T> PrettyPrinter<'a, T> {
+    pub(crate) fn wrap<'b, U>(&self, other: &'b U) -> PrettyPrinter<'b, U>
+    where
+        'a: 'b,
+    {
+        PrettyPrinter(other, self.1, self.2)
+    }
+}
+
 impl<'a, T> Deref for PrettyPrinter<'a, T> {
     type Target = T;
 

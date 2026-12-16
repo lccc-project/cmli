@@ -37,7 +37,6 @@
     formatting_options,
     try_as_dyn,
     associated_type_defaults,
-    negative_impls,
     const_ops,
     str_from_raw_parts
 )]

@@ -60,6 +60,40 @@ impl PassState {
             .unwrap_or(LiveValue::Uninit)
             == LiveValue::Uninit
     }
+
+    pub fn test_zero(&self, reg: XvaRegister) -> bool {
+        match self
+            .live_register_values
+            .get(&reg)
+            .copied()
+            .unwrap_or(LiveValue::Uninit)
+        {
+            LiveValue::Unknown => false,
+            LiveValue::Uninit => true,
+            LiveValue::ZeroInit => true,
+            LiveValue::Const(XvaConst::Bits(0)) => true,
+            LiveValue::Const(_) => false,
+            LiveValue::CopyReg(reg) => self.test_zero(reg),
+        }
+    }
+
+    pub fn test_nonzero(&self, reg: XvaRegister) -> bool {
+        match self
+            .live_register_values
+            .get(&reg)
+            .copied()
+            .unwrap_or(LiveValue::Uninit)
+        {
+            LiveValue::Unknown => false,
+            LiveValue::Uninit => true,
+            LiveValue::ZeroInit => false,
+            LiveValue::Const(XvaConst::Bits(0)) => false,
+            // Global cannot be reliably determined to be non-zero, because of weak defs, and `disp`
+            LiveValue::Const(XvaConst::Global(_, _)) => false,
+            LiveValue::Const(_) => true,
+            LiveValue::CopyReg(reg) => self.test_zero(reg),
+        }
+    }
 }
 
 impl State for PassState {
@@ -137,6 +171,32 @@ impl XvaStatementOpt for FoldRegisterPass {
     ) {
         let state = (state as &mut dyn Any).downcast_mut::<PassState>().unwrap();
         match stmt {
+            crate::xva::XvaStatement::Branch(cmp, val) => {
+                if state.test_barrier(BarrierKind::ELIDE_REGISTERS) {
+                    match cmp {
+                        xva::BranchCmp::Compare(_, reg, op) => {
+                            let is_right_uninit = match *op {
+                                XvaOperand::Register(r) => state.test_uninit(r),
+                                XvaOperand::Const(_) => false,
+                                XvaOperand::FrameAddr(_) => false,
+                            };
+
+                            let is_left_uninit = state.test_uninit(*reg);
+
+                            if is_left_uninit || is_right_uninit {
+                                *stmt = xva::XvaStatement::Noop(xva::NoopKind::Normal)
+                            }
+                        }
+                        xva::BranchCmp::Test(reg) => {
+                            if state.test_zero(*reg) {
+                                *stmt = xva::XvaStatement::Noop(xva::NoopKind::Normal)
+                            } else if state.test_nonzero(*reg) {
+                                *stmt = xva::XvaStatement::Jump(*val);
+                            }
+                        }
+                    }
+                }
+            }
             crate::xva::XvaStatement::Expr(xva_expr) => {
                 if !state.test_barrier(BarrierKind::PROPAGATE_THROUGH) {
                     state.mark_has_value(xva_expr.dest);
@@ -411,6 +471,7 @@ impl RemoveUnused {
             }
         }
     }
+
     pub fn collect_phase(
         &self,
         state: &mut RemoveUnusedState,
@@ -423,7 +484,16 @@ impl RemoveUnused {
                 self.collect_operand(state, *opr);
                 state.used_regs.insert(*reg);
             }
-            xva::XvaStatement::Jump(symbol) => {}
+            xva::XvaStatement::Branch(cmp, _) => match cmp {
+                xva::BranchCmp::Compare(_, r, o2) => {
+                    self.collect_operand(state, *o2);
+                    state.used_regs.insert(*r);
+                }
+                xva::BranchCmp::Test(r) => {
+                    state.used_regs.insert(*r);
+                }
+            },
+            xva::XvaStatement::Jump(_) | xva::XvaStatement::Fallthrough(_) => {}
             xva::XvaStatement::Call { dest, params, .. }
             | xva::XvaStatement::Tailcall { dest, params } => {
                 self.collect_operand(state, *dest);
@@ -479,7 +549,6 @@ impl RemoveUnused {
                 }
                 _ => {}
             },
-            xva::XvaStatement::Fallthrough(_) => {}
             xva::XvaStatement::Breakpoint => {}
         }
     }

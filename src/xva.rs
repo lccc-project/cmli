@@ -127,12 +127,50 @@ pub enum XvaBlockBody {
     Statement(Vec<XvaStatement>),
 }
 
+#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
+pub enum Comparison {
+    Equal,
+    NotEqual,
+    SignedLt,
+    UnsignedLt,
+    SignedGt,
+    UnsignedGt,
+    SignedLe,
+    UnsignedLe,
+    SignedGe,
+    UnsignedGe,
+}
+
+impl core::fmt::Display for Comparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Comparison::Equal => f.write_str("=="),
+            Comparison::NotEqual => f.write_str("!="),
+            Comparison::SignedLt => f.write_str("< (s)"),
+            Comparison::UnsignedLt => f.write_str("< (u)"),
+            Comparison::SignedGt => f.write_str("> (s)"),
+            Comparison::UnsignedGt => f.write_str("> (u)"),
+            Comparison::SignedLe => f.write_str("<= (s)"),
+            Comparison::UnsignedLe => f.write_str("<= (u)"),
+            Comparison::SignedGe => f.write_str(">= (s)"),
+            Comparison::UnsignedGe => f.write_str(">= (u)"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum BranchCmp {
+    Compare(Comparison, XvaRegister, XvaOperand),
+    Test(XvaRegister),
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum XvaStatement {
     Expr(XvaExpr),
     Write(XvaOperand, XvaType, XvaRegister),
     Jump(Symbol),
+    Branch(BranchCmp, Symbol),
     Tailcall {
         dest: XvaOperand,
         params: Regset,
@@ -170,6 +208,17 @@ impl<'a> core::fmt::Display for PrettyPrinter<'a, XvaStatement> {
                 PrettyPrinter(op, self.1, self.2),
                 PrettyPrinter(reg, self.1, self.2)
             )),
+            XvaStatement::Branch(cmp, symbol) => {
+                f.write_str("branch ")?;
+                match cmp {
+                    BranchCmp::Compare(cmp, r1, o2) => {
+                        f.write_fmt(format_args!(" {} {cmp} {}", self.wrap(r1), self.wrap(o2)))?;
+                    }
+                    BranchCmp::Test(r) => f.write_fmt(format_args!(" {} ", self.wrap(r)))?,
+                }
+
+                f.write_str(symbol)
+            }
             XvaStatement::Jump(symbol) => f.write_fmt(format_args!("jump {symbol}")),
             XvaStatement::Tailcall { dest, params } => f.write_fmt(format_args!(
                 "tailcall {} ({})",
