@@ -1,14 +1,19 @@
 use std::{
-    hash::Hash, marker::{ConstParamTy, PhantomData}, num::NonZero,
+    hash::Hash,
+    marker::{ConstParamTy, PhantomData},
+    num::NonZero,
 };
 
 use sym_gen::Symbol;
 
 use crate::{
-    instr::{Address, AddressKind, Instruction, MemoryOperand, Operand, RegisterKind, RelocSym}, mach::{
+    instr::{Address, AddressKind, Instruction, MemoryOperand, Operand, RegisterKind, RelocSym},
+    mach::{
         Machine, MachineMode, MachineSpec, OneMachine, Opcode, Register, RegisterSpec, Regset,
         TargetFeatureSpec,
-    }, traits::{AsId, AsRawId, IdType, Name}, xva::{self, XvaConst},
+    },
+    traits::{AsId, AsRawId, IdType, Name},
+    xva::{self, XvaConst},
 };
 
 #[cfg(feature = "xva")]
@@ -116,7 +121,7 @@ impl<const Kind: M65Kind> M65Register<Kind> {
     ];
 }
 
-pub type W65Register = M65Register::<{M65Kind::W65}>;
+pub type W65Register = M65Register<{ M65Kind::W65 }>;
 
 impl<const Kind: M65Kind> M65Register<Kind> {
     pub const fn kind(&self) -> RegisterKind {
@@ -136,33 +141,31 @@ impl<const Kind: M65Kind> M65Register<Kind> {
 
     pub fn to_addr(&self) -> Option<Address> {
         match self {
-            Self::R(v) => {
-                Some(Address { segment: None, 
-                    base: Some(Register::new(Self::D)), 
-                    index: None, 
-                    scale: nzlit!(1), 
-                    sym: Some(RelocSym { 
-                        sym: Symbol::intern(format!("__r{v}")), 
-                        kind: AddressKind::Default 
-                    }), 
-                    disp: None, 
-                    rel: false 
-                })
-            }
-            Self::Rw(v) => {
-                Some(Address { segment: None, 
-                    base: Some(Register::new(Self::D)), 
-                    index: None, 
-                    scale: nzlit!(1), 
-                    sym: Some(RelocSym { 
-                        sym: Symbol::intern(format!("__r{}", (*v) >> 1)), 
-                        kind: AddressKind::Default 
-                    }), 
-                    disp: NonZero::new(((*v as i64) & 1) << 1), 
-                    rel: false 
-                })
-            }
-            _ => None
+            Self::R(v) => Some(Address {
+                segment: None,
+                base: Some(Register::new(Self::D)),
+                index: None,
+                scale: nzlit!(1),
+                sym: Some(RelocSym {
+                    sym: Symbol::intern(format!("__r{v}")),
+                    kind: AddressKind::Default,
+                }),
+                disp: None,
+                rel: false,
+            }),
+            Self::Rw(v) => Some(Address {
+                segment: None,
+                base: Some(Register::new(Self::D)),
+                index: None,
+                scale: nzlit!(1),
+                sym: Some(RelocSym {
+                    sym: Symbol::intern(format!("__r{}", (*v) >> 1)),
+                    kind: AddressKind::Default,
+                }),
+                disp: NonZero::new(((*v as i64) & 1) << 1),
+                rel: false,
+            }),
+            _ => None,
         }
     }
 }
@@ -197,8 +200,7 @@ impl<const Kind: M65Kind> RegisterSpec for M65Register<Kind> {
 
     fn size(&self, mode: Self::MachineMode) -> u32 {
         match self {
-            M65Register::Ab |
-            M65Register::Xb | M65Register::Yb => 1,
+            M65Register::Ab | M65Register::Xb | M65Register::Yb => 1,
             M65Register::Aw | M65Register::Xw | M65Register::Yw => 2,
             M65Register::S => Kind.gptr_size(),
             M65Register::R(_) => 4,
@@ -772,7 +774,7 @@ m65_instructions! {
         Wdm ("wdm") {
             [Immediate(ImmediateSize::Byte)] => 0x42,
         }
-        
+
         Pea ("pea") {
             [Immediate(ImmediateSize::Word)] => 0xF4,
         }
@@ -932,12 +934,16 @@ impl TargetFeatureSpec for M65TargetFeature {
 
 pub struct M65Machine<const Kind: M65Kind>;
 
-fn cast_compiler<const Kind: M65Kind>(mach: &M65Machine<Kind>) -> Option<CompilerWrapper<'_, M65Machine<Kind>>> {
+fn cast_compiler<const Kind: M65Kind>(
+    mach: &M65Machine<Kind>,
+) -> Option<CompilerWrapper<'_, M65Machine<Kind>>> {
     match Kind {
         M65Kind::M6502 => None,
-        M65Kind::W65 => match CompilerWrapper::from_spec(unsafe{&*(mach as *const _ as *const M65Machine<{M65Kind::W65}>) }) {
-            Some(spec) => Some(unsafe{ core::mem::transmute(spec)}),
-            None => unreachable!()
+        M65Kind::W65 => match CompilerWrapper::from_spec(unsafe {
+            &*(mach as *const _ as *const M65Machine<{ M65Kind::W65 }>)
+        }) {
+            Some(spec) => Some(unsafe { core::mem::transmute(spec) }),
+            None => unreachable!(),
         },
     }
 }
@@ -970,28 +976,40 @@ impl<const Kind: M65Kind> MachineSpec for M65Machine<Kind> {
     }
 }
 
-
 impl W65 {
     pub fn into_opr_pair(op: XvaConst) -> (Operand, Operand) {
         match op {
-            xva::XvaConst::Bits(v) => {
-                (Operand::Immediate((v & 0xFFFF) as u128), Operand::Immediate((v >> 16) as u128))
-            },
+            xva::XvaConst::Bits(v) => (
+                Operand::Immediate((v & 0xFFFF) as u128),
+                Operand::Immediate((v >> 16) as u128),
+            ),
             xva::XvaConst::Global(sym, disp) => {
-                let sym = RelocSym {sym, kind: AddressKind::Default};
+                let sym = RelocSym {
+                    sym,
+                    kind: AddressKind::Default,
+                };
                 let disp = NonZero::new(disp);
-                (Operand::AbsSymbol(sym, disp), Operand::AbsSymbolSpan(sym, disp, (16..24).into()))
+                (
+                    Operand::AbsSymbol(sym, disp),
+                    Operand::AbsSymbolSpan(sym, disp, (16..24).into()),
+                )
             }
             xva::XvaConst::Label(sym) => {
-                let sym = RelocSym {sym, kind: AddressKind::Default};
+                let sym = RelocSym {
+                    sym,
+                    kind: AddressKind::Default,
+                };
 
-                (Operand::AbsSymbol(sym, None), Operand::AbsSymbolSpan(sym, None, (16..24).into()))
-            }   
+                (
+                    Operand::AbsSymbol(sym, None),
+                    Operand::AbsSymbolSpan(sym, None, (16..24).into()),
+                )
+            }
         }
     }
 }
 
-impl CompilerSpec for M65Machine<{M65Kind::W65}> {
+impl CompilerSpec for M65Machine<{ M65Kind::W65 }> {
     type Machine = Self;
 
     fn available_registers(
@@ -1021,7 +1039,6 @@ impl CompilerSpec for M65Machine<{M65Kind::W65}> {
         context: &crate::compiler::CompilerContext,
         features: &crate::mach::FeatureSet,
     ) {
-        
         match stmt {
             crate::xva::XvaStatement::Expr(expr) => {
                 let mut stmts = Vec::new();
@@ -1029,32 +1046,60 @@ impl CompilerSpec for M65Machine<{M65Kind::W65}> {
                 let dest = Self::areg(expr.dest);
 
                 match expr.op {
-                    xva::XvaOpcode::ZeroInit => {
-                        match dest {
-                            M65Register::Ab | M65Register::Aw => Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![Operand::Immediate(0)])),
-                            M65Register::Xb | M65Register::Xw => Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Ldx, vec![Operand::Immediate(0)])),
-                            M65Register::Yb | M65Register::Yw => Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Ldy, vec![Operand::Immediate(0)])),
-                            M65Register::R(_) => {
-                                let addr = dest.to_addr().unwrap();
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Stz, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr, 
-                                })]));
+                    xva::XvaOpcode::ZeroInit => match dest {
+                        M65Register::Ab | M65Register::Aw => Self::push_instruction(
+                            &mut stmts,
+                            Instruction::new(W65Opcode::Lda, vec![Operand::Immediate(0)]),
+                        ),
+                        M65Register::Xb | M65Register::Xw => Self::push_instruction(
+                            &mut stmts,
+                            Instruction::new(W65Opcode::Ldx, vec![Operand::Immediate(0)]),
+                        ),
+                        M65Register::Yb | M65Register::Yw => Self::push_instruction(
+                            &mut stmts,
+                            Instruction::new(W65Opcode::Ldy, vec![Operand::Immediate(0)]),
+                        ),
+                        M65Register::R(_) => {
+                            let addr = dest.to_addr().unwrap();
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Stz,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr,
+                                    })],
+                                ),
+                            );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Stz, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: Address {disp: Some(nzlit!(2)), ..addr}, 
-                                })]));
-                            }
-                            M65Register::Rw(_) => {
-                                let addr = dest.to_addr().unwrap();
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Stz, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr, 
-                                })]));
-                            }
-                            _ => panic!("Cannot use {} as a register", dest.name())
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Stz,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr: Address {
+                                            disp: Some(nzlit!(2)),
+                                            ..addr
+                                        },
+                                    })],
+                                ),
+                            );
                         }
+                        M65Register::Rw(_) => {
+                            let addr = dest.to_addr().unwrap();
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Stz,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr,
+                                    })],
+                                ),
+                            );
+                        }
+                        _ => panic!("Cannot use {} as a register", dest.name()),
                     },
                     xva::XvaOpcode::Const(xva_const) => {
                         let (oplo, ophi) = Self::into_opr_pair(xva_const);
@@ -1062,99 +1107,171 @@ impl CompilerSpec for M65Machine<{M65Kind::W65}> {
                         match dest {
                             M65Register::R(_) => {
                                 let addr = dest.to_addr().unwrap();
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![oplo]));
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Lda, vec![oplo]),
+                                );
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Sta,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr,
+                                        })],
+                                    ),
+                                );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![ophi]));
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: Address {disp: Some(nzlit!(2)), ..addr}, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Lda, vec![ophi]),
+                                );
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Sta,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr: Address {
+                                                disp: Some(nzlit!(2)),
+                                                ..addr
+                                            },
+                                        })],
+                                    ),
+                                );
                             }
 
                             M65Register::Rw(_) => {
                                 let addr = dest.to_addr().unwrap();
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![oplo]));
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Lda, vec![oplo]),
+                                );
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Sta,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr,
+                                        })],
+                                    ),
+                                );
                             }
                             M65Register::Aw | M65Register::Ab => {
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![oplo]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Lda, vec![oplo]),
+                                );
                             }
                             M65Register::Xw | M65Register::Xb => {
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Ldx, vec![oplo]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Ldx, vec![oplo]),
+                                );
                             }
                             M65Register::Yw | M65Register::Yb => {
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![oplo]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Lda, vec![oplo]),
+                                );
                             }
-                            _ => panic!("Cannot load to Register")
+                            _ => panic!("Cannot load to Register"),
                         }
-                    },
-                    xva::XvaOpcode::Uninit => {},
-                    xva::XvaOpcode::Move(src) => {
-                        match (dest, Self::areg(src)) {
-                            (M65Register::R(_), src @ M65Register::R(_)) => {
-                                let dest = dest.to_addr().unwrap();
-                                let src = src.to_addr().unwrap();
+                    }
+                    xva::XvaOpcode::Uninit => {}
+                    xva::XvaOpcode::Move(src) => match (dest, Self::areg(src)) {
+                        (M65Register::R(_), src @ M65Register::R(_)) => {
+                            let dest = dest.to_addr().unwrap();
+                            let src = src.to_addr().unwrap();
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: src, 
-                                })]));
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Lda,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr: src,
+                                    })],
+                                ),
+                            );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: dest, 
-                                })]));
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Sta,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr: dest,
+                                    })],
+                                ),
+                            );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: Address {disp: Some(nzlit!(2)), ..src}, 
-                                })]));
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Lda,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr: Address {
+                                            disp: Some(nzlit!(2)),
+                                            ..src
+                                        },
+                                    })],
+                                ),
+                            );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: Address {disp: Some(nzlit!(2)), ..dest}, 
-                                })]));
-                            }
-                            _ => todo!()
+                            Self::push_instruction(
+                                &mut stmts,
+                                Instruction::new(
+                                    W65Opcode::Sta,
+                                    vec![Operand::Memory(MemoryOperand {
+                                        value_size: Some(2),
+                                        addr: Address {
+                                            disp: Some(nzlit!(2)),
+                                            ..dest
+                                        },
+                                    })],
+                                ),
+                            );
                         }
+                        _ => todo!(),
                     },
                     xva::XvaOpcode::ComputeAddr { base, size, index } => todo!(),
                     xva::XvaOpcode::GetFrameAddr(_) => todo!(),
                     xva::XvaOpcode::BinaryOp { op, left, right } => {
                         let op = match op {
                             xva::BinaryOp::Add => {
-                                Self::push_instruction(&mut stmts, Instruction::new_nullary(W65Opcode::Clc));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new_nullary(W65Opcode::Clc),
+                                );
                                 W65Opcode::Adc
-                            },
+                            }
                             xva::BinaryOp::Sub => {
-                                Self::push_instruction(&mut stmts, Instruction::new_nullary(W65Opcode::Sec));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new_nullary(W65Opcode::Sec),
+                                );
                                 W65Opcode::Sbc
-                            },
-                            xva::BinaryOp::And =>  W65Opcode::And,
-                            xva::BinaryOp::Or =>  W65Opcode::Ora,
-                            xva::BinaryOp::Xor =>  W65Opcode::Eor,
+                            }
+                            xva::BinaryOp::And => W65Opcode::And,
+                            xva::BinaryOp::Or => W65Opcode::Ora,
+                            xva::BinaryOp::Xor => W65Opcode::Eor,
                             xva::BinaryOp::ShiftLeft(shift_behaviour) => todo!(),
                             xva::BinaryOp::ShiftRight(shift_behaviour, right_shift_mode) => todo!(),
                         };
 
                         let src1 = Self::areg(left);
-                        
+
                         let (oplo, ophi) = match right {
                             xva::XvaOperand::Register(reg) => todo!(),
-                            xva::XvaOperand::Const(xva_const) => {
-                                match xva_const {
-                                    xva::XvaConst::Bits(val) => {
-                                        (Operand::Immediate((val & 0xFFFF) as u128), Operand::Immediate((val >> 16) as u128))
-                                    },
-                                    _ => todo!()
-                                }
+                            xva::XvaOperand::Const(xva_const) => match xva_const {
+                                xva::XvaConst::Bits(val) => (
+                                    Operand::Immediate((val & 0xFFFF) as u128),
+                                    Operand::Immediate((val >> 16) as u128),
+                                ),
+                                _ => todo!(),
                             },
                             xva::XvaOperand::FrameAddr(_) => todo!(),
                         };
@@ -1164,34 +1281,75 @@ impl CompilerSpec for M65Machine<{M65Kind::W65}> {
                                 let dest = dest.to_addr().unwrap();
                                 let src = src1.to_addr().unwrap();
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: src, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Lda,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr: src,
+                                        })],
+                                    ),
+                                );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Adc, vec![oplo]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Adc, vec![oplo]),
+                                );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: dest, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Sta,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr: dest,
+                                        })],
+                                    ),
+                                );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Lda, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: Address {disp: Some(nzlit!(2)), ..src}, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Lda,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr: Address {
+                                                disp: Some(nzlit!(2)),
+                                                ..src
+                                            },
+                                        })],
+                                    ),
+                                );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Adc, vec![ophi]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(W65Opcode::Adc, vec![ophi]),
+                                );
 
-                                Self::push_instruction(&mut stmts, Instruction::new(W65Opcode::Sta, vec![Operand::Memory(MemoryOperand { 
-                                    value_size: Some(2), 
-                                    addr: Address {disp: Some(nzlit!(2)), ..dest}, 
-                                })]));
+                                Self::push_instruction(
+                                    &mut stmts,
+                                    Instruction::new(
+                                        W65Opcode::Sta,
+                                        vec![Operand::Memory(MemoryOperand {
+                                            value_size: Some(2),
+                                            addr: Address {
+                                                disp: Some(nzlit!(2)),
+                                                ..dest
+                                            },
+                                        })],
+                                    ),
+                                );
                             }
-                            _ => todo!()
+                            _ => todo!(),
                         }
-                    },
-                    xva::XvaOpcode::CheckedBinaryOp { op, mode, left, right } => todo!(),
+                    }
+                    xva::XvaOpcode::CheckedBinaryOp {
+                        op,
+                        mode,
+                        left,
+                        right,
+                    } => todo!(),
                     xva::XvaOpcode::UnaryOp { op, left } => todo!(),
                     xva::XvaOpcode::Read(xva_operand) => todo!(),
                     xva::XvaOpcode::UMul { left, right } => todo!(),
@@ -1199,43 +1357,61 @@ impl CompilerSpec for M65Machine<{M65Kind::W65}> {
                 }
 
                 *stmt = xva::XvaStatement::Elaborated(stmts);
-            },
+            }
             crate::xva::XvaStatement::Write(xva_operand, xva_type, xva_register) => todo!(),
+            crate::xva::XvaStatement::Branch(cmp, symbol) => {
+                todo!()
+            }
             crate::xva::XvaStatement::Jump(symbol) => {
-                *stmt = xva::XvaStatement::RawInstr(Instruction::new(W65Opcode::Bra, vec![Operand::RelSymbol(RelocSym { sym: *symbol, kind: context.local_address_kind }, None)]))
-            },
+                *stmt = xva::XvaStatement::RawInstr(Instruction::new(
+                    W65Opcode::Bra,
+                    vec![Operand::RelSymbol(
+                        RelocSym {
+                            sym: *symbol,
+                            kind: context.local_address_kind,
+                        },
+                        None,
+                    )],
+                ))
+            }
             crate::xva::XvaStatement::Tailcall { dest, params } => todo!(),
-            crate::xva::XvaStatement::Call { dest, .. } => {
-                match dest {
-                    xva::XvaOperand::Register(xva_register) => todo!(),
-                    xva::XvaOperand::Const(xva_const) => {
-                        let op = xva_const.to_direct_abs(context.local_address_kind, context.global_call_address_kind);
-                        *stmt = xva::XvaStatement::RawInstr(Instruction::new(W65Opcode::Jsl, vec![op]));
-                    },
-                    xva::XvaOperand::FrameAddr(_) => todo!(),
+            crate::xva::XvaStatement::Call { dest, .. } => match dest {
+                xva::XvaOperand::Register(xva_register) => todo!(),
+                xva::XvaOperand::Const(xva_const) => {
+                    let op = xva_const.to_direct_abs(
+                        context.local_address_kind,
+                        context.global_call_address_kind,
+                    );
+                    *stmt = xva::XvaStatement::RawInstr(Instruction::new(W65Opcode::Jsl, vec![op]));
                 }
+                xva::XvaOperand::FrameAddr(_) => todo!(),
             },
             crate::xva::XvaStatement::Return => {
                 *stmt = xva::XvaStatement::RawInstr(Instruction::new_nullary(W65Opcode::Rtl));
-            },
+            }
             crate::xva::XvaStatement::Trap(_) => {
-                *stmt = xva::XvaStatement::RawInstr(Instruction::new(W65Opcode::Brk, vec![Operand::Immediate(0)]));
-            },
-            
-            
+                *stmt = xva::XvaStatement::RawInstr(Instruction::new(
+                    W65Opcode::Brk,
+                    vec![Operand::Immediate(0)],
+                ));
+            }
+
             crate::xva::XvaStatement::Elaborated(xva_statements) => unreachable!(),
-            crate::xva::XvaStatement::RawInstr(_) |
-            crate::xva::XvaStatement::OptGate(_, _) |
-            crate::xva::XvaStatement::EndOptGate(_) |
-            xva::XvaStatement::Noop(_) |
-            crate::xva::XvaStatement::Use(_, _) |
-            crate::xva::XvaStatement::Fallthrough(_) => {
+            crate::xva::XvaStatement::RawInstr(_)
+            | crate::xva::XvaStatement::OptGate(_, _)
+            | crate::xva::XvaStatement::EndOptGate(_)
+            | xva::XvaStatement::Noop(_)
+            | crate::xva::XvaStatement::Use(_, _)
+            | crate::xva::XvaStatement::Fallthrough(_) => {
                 *stmt = xva::XvaStatement::Elaborated(vec![]);
-                return
-            },
+                return;
+            }
             crate::xva::XvaStatement::Breakpoint => {
-                *stmt = xva::XvaStatement::RawInstr(Instruction::new(W65Opcode::Wdm, vec![Operand::Immediate(0)]));
-            },
+                *stmt = xva::XvaStatement::RawInstr(Instruction::new(
+                    W65Opcode::Wdm,
+                    vec![Operand::Immediate(0)],
+                ));
+            }
         }
     }
 
@@ -1292,11 +1468,10 @@ impl CompilerSpec for M65Machine<{M65Kind::W65}> {
             if real_frame_size == 1 {
                 instrs.push(Instruction::new_nullary(W65Opcode::Phb))
             }
-
         }
 
         instrs
     }
 }
 
-pub type W65 = M65Machine::<{M65Kind::W65}>;
+pub type W65 = M65Machine<{ M65Kind::W65 }>;

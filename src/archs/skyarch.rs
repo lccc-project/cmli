@@ -15,7 +15,9 @@ use crate::{
 
 #[cfg(feature = "xva")]
 use crate::{
-    compiler::{CompilerContext, CompilerSpec}, mach::CompilerWrapper, xva::{BinaryOp, RightShiftMode, XvaCategory, XvaOperand, XvaRegister, XvaStatement},
+    compiler::{CompilerContext, CompilerSpec},
+    mach::CompilerWrapper,
+    xva::{BinaryOp, RightShiftMode, XvaCategory, XvaOperand, XvaRegister, XvaStatement},
 };
 
 pub type SkyarchMachine = OneMachine;
@@ -290,6 +292,8 @@ pub enum Map {
     #[doc(hidden)]
     __UnusedMap7,
     Coprocessor(SkyarchCoprocessor),
+
+    SynFlags,
 }
 
 const impl BitfieldEncodable for Map {
@@ -316,6 +320,7 @@ impl Map {
             6 => Map::__UnusedMap6,
             7 => Map::__UnusedMap7,
             map @ 8..16 => Map::Coprocessor(unsafe { SkyarchCoprocessor::new_unchecked(map - 8) }),
+            16 => Map::SynFlags,
             _ => panic!("Unknown register number"),
         }
     }
@@ -331,6 +336,7 @@ impl Map {
             Map::__UnusedMap5 => 5,
             Map::__UnusedMap6 => 6,
             Map::__UnusedMap7 => 7,
+            Map::SynFlags => 16,
         }
     }
 
@@ -375,6 +381,14 @@ impl Name for SkyarchRegister {
                 SkyarchCoprocInner::_5 => regno_to_static_name!(regno => "c5r"),
                 SkyarchCoprocInner::_6 => regno_to_static_name!(regno => "c6r"),
                 SkyarchCoprocInner::_7 => regno_to_static_name!(regno => "c7r"),
+            },
+            Map::SynFlags => match regno {
+                0 => "cf",
+                1 => "vf",
+                2 => "nf",
+                3 => "zf",
+                4 => "pf",
+                _ => "**UNKNOWN REGISTER**",
             },
             _ => "**UNKNOWN REGISTER**",
         }
@@ -1178,10 +1192,8 @@ impl core::fmt::Display for SkyarchInstruction {
             SkyarchInstruction::Halt { mm } => {
                 f.write_str("halt ")?;
                 mm.fmt(f)
-            },
-            SkyarchInstruction::Breakp {} => {
-                f.write_str("breakp")
-            },
+            }
+            SkyarchInstruction::Breakp {} => f.write_str("breakp"),
         }
     }
 }
@@ -1448,8 +1460,23 @@ impl CompilerSpec for Skyarch {
         let mut preamble = Vec::new();
         match &*stmt {
             crate::xva::XvaStatement::Breakpoint => {
-                *stmt = XvaStatement::RawInstr(Instruction::new_nullary(SkyarchInstruction::Breakp {}));
+                *stmt =
+                    XvaStatement::RawInstr(Instruction::new_nullary(SkyarchInstruction::Breakp {}));
             }
+            crate::xva::XvaStatement::Branch(cmp, sym) => match cmp {
+                crate::xva::BranchCmp::Compare(comparison, xva_register, xva_operand) => todo!(),
+                crate::xva::BranchCmp::Test(r) => {
+                    let r = Self::areg(*r);
+
+                    let reg = r.regno();
+
+                    if r.map() == Map::SynFlags {
+                        todo!()
+                    } else {
+                        todo!()
+                    }
+                }
+            },
             crate::xva::XvaStatement::Expr(expr) => {
                 let dest = Self::areg(expr.dest);
                 let instr = match expr.op {

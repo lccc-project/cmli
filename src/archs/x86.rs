@@ -5,16 +5,26 @@
 use std::num::NonZero;
 
 use crate::{
-    archs::x86::encoding::{Disp, Evex, EvexExtra, LegacyPrefix, ModRM, Rex, Rm, Scale, SegmentOverride, Sib, SsePrefix, X86Instruction, X86Map, X86OpEncoding, X86RegnoR, X86RegnoV}, fmt::PrettyPrinter, instr::{Address, AddressKind, Instruction, MemoryOperand, Operand, RelocSym}, mach::{
+    archs::x86::encoding::{
+        Disp, Evex, EvexExtra, LegacyPrefix, ModRM, Rex, Rm, Scale, SegmentOverride, Sib,
+        SsePrefix, X86Instruction, X86Map, X86OpEncoding, X86RegnoR, X86RegnoV,
+    },
+    fmt::PrettyPrinter,
+    instr::{Address, AddressKind, Instruction, MemoryOperand, Operand, RelocSym},
+    mach::{
         FeatureSet, MachineMode, MachineSpec, Opcode, Register, RegisterSpec, Regset,
         TargetFeatureSpec,
-    }, traits::{AsId, AsRawId, IdType, Name},
+    },
+    traits::{AsId, AsRawId, IdType, Name, TryAsU64Raw, TryIntoU64Raw},
 };
 
 #[cfg(feature = "xva")]
 use crate::{
-    compiler::{CompilerContext, CompilerSpec}, mach::CompilerWrapper, xva::{
-        BinaryOp, RightShiftMode, XvaCategory, XvaOpcode, XvaOperand, XvaRegister, XvaStatement,
+    compiler::{CompilerContext, CompilerSpec},
+    mach::CompilerWrapper,
+    xva::{
+        BinaryOp, Comparison, RightShiftMode, XvaCategory, XvaOpcode, XvaOperand, XvaRegister,
+        XvaStatement,
     },
 };
 
@@ -137,10 +147,16 @@ macro_rules! def_from_name_arms {
 }
 
 macro_rules! define_x86_registers {
+    (#name $name:ident) => {
+        ::core::stringify!($name)
+    };
+    (#name _) => {
+        "Unknown Register"
+    };
     {
         $(#[$meta:meta])*
         $vis:vis enum $name:ident ($class_enum:ident) {
-            $($(#[$var_meta:meta])* $class:ident $(#[norex] $(@ $_norex_tt:tt)?)? [ $(_, $(@ $_placeholder_tt:tt)?)* $($names:ident),* $(, #$prefix:ident _ $($suffix:ident)? $begin:literal..$end:literal)?]  $(($size:literal))? @ $category:ident $(($($cat_tt:tt)*))? $(overlaps [$($overlap_var:ident),*])? = $kind:expr),* $(,)?
+            $($(#[$var_meta:meta])* $class:ident $(#[norex] $(@ $_norex_tt:tt)?)? [ $($($names:ident)? $(_)?),* $(, #$prefix:ident _ $($suffix:ident)? $begin:literal..$end:literal)?]  $(($size:literal))? @ $category:ident $(($($cat_tt:tt)*))? $(overlaps [$($overlap_var:ident),*])? = $kind:expr),* $(,)?
         }
     } => {
         #[derive(Copy, Clone, Hash, PartialEq, Eq, AsRawId)]
@@ -199,13 +215,11 @@ macro_rules! define_x86_registers {
 
             #[doc(hidden)]
             pub const fn from_name_impl(name: &str) -> Self {
-
-                $(#[allow(non_upper_case_globals, dead_code)] const ${concat($class, _BASE)}: u8 = 0 $(+ 1 $($_placeholder_tt)?)?;)*
                 match name {
                     $(
-                        $(::core::stringify!($names) => {
-                            Self::$class(${concat($class, _BASE)} +  ${index()})
-                        })*
+                        $($(::core::stringify!($names) => {
+                            Self::$class(${index(1)})
+                        })?)*
                     )*
 
                     __x => {
@@ -239,11 +253,10 @@ macro_rules! define_x86_registers {
             fn name(&self) -> &'static str {
                 match self {
                     $(Self::$class(n) => {
-
-                        #[allow(non_upper_case_globals)]
-                        const ${concat($class, _BASE)}: u8 = 0 $(+ 1 $($_placeholder_tt)?)?;
-                        match n $(& 0x7 $(# $_norex_tt)?)? - ${concat($class, _BASE)} {
-                            $(${index()} => ::core::stringify!($names),)*
+                        match n $(& 0x7 $(# $_norex_tt)?)? {
+                            $($(${index(1)} => {
+                                ::core::stringify!($names)
+                            },)?)*
                             $($begin..$end => {
                                 def_helper_arms!(n, 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 => $prefix _ $($suffix)?)
                             })?
@@ -307,17 +320,18 @@ macro_rules! define_x86_registers {
         }
 
         impl $class_enum {
-            fn width(&self, m: X86Mode) -> u32 {
+
+            pub fn width(&self, m: X86Mode) -> u32 {
                 match self {
                     $(Self::$class => ($(8 * $size,)? m.largest_gpr().bits(),).0),*
                 }
             }
 
-            fn memsize(&self) -> u32 {
+            pub fn memsize(&self) -> u32 {
                 match self {
                     $(#[allow(unreachable_code)] Self:: $class => {
                         $(return $size;)?
-                        
+
                         panic!("Not allowed as memory size");
                     })*
                 }
@@ -350,29 +364,31 @@ define_x86_registers! {
         /// Segment base registers. Accessible via read{fs,gs}base or msrs
         SegmentBase #[norex] [_, _, _, _, fsbase, gsbase] @ Custom(RegisterKind::AddressOnly) = RegisterKind::AddressOnly,
         /// Floating point stack registers. Note that these correspond to the synthetic registers exposed by fcw.TOP. There is no correspondance for the real fp registers as fp registers
-        St [, #st _ 0..8] (10) @ Float = RegisterKind::ScalarFp,
+        St [_, #st _ 0..8] (10) @ Float = RegisterKind::ScalarFp,
         /// MMX Technology Registers.
-        Mmx #[norex] [, #mm _ 0..8] (8) @ VectorInt = RegisterKind::VectorInt,
+        Mmx #[norex] [_, #mm _ 0..8] (8) @ VectorInt = RegisterKind::VectorInt,
         /// SSE 16-byte xmm registers
-        Xmm [, #xmm _ 0..32] (16) @ VectorAny overlaps [Ymm, Zmm] = RegisterKind::VectorAny,
+        Xmm [_, #xmm _ 0..32] (16) @ VectorAny overlaps [Ymm, Zmm] = RegisterKind::VectorAny,
         /// AVX 32-byte ymm registers
-        Ymm [, #ymm _ 0..32] (32) @ VectorAny overlaps [Xmm, Zmm] = RegisterKind::VectorAny,
+        Ymm [_, #ymm _ 0..32] (32) @ VectorAny overlaps [Xmm, Zmm] = RegisterKind::VectorAny,
         /// AVX-512/AVX10 64-byte zmm registers
-        Zmm [, #zmm _ 0..32] (64) @ VectorAny overlaps [Xmm, Ymm] = RegisterKind::VectorAny,
+        Zmm [_, #zmm _ 0..32] (64) @ VectorAny overlaps [Xmm, Ymm] = RegisterKind::VectorAny,
         /// AMX Tile Registers
-        Tmm [, #tmm _ 0..32] (1024) @ VectorAny = RegisterKind::VectorAny,
+        Tmm [_, #tmm _ 0..32] (1024) @ VectorAny = RegisterKind::VectorAny,
         /// AVX-512/AVX10 mask registers
-        Kreg [, #k _ 0..32] (8) @ VectorInt = RegisterKind::VectorBit,
+        Kreg [_, #k _ 0..32] (8) @ VectorInt = RegisterKind::VectorBit,
         /// Control Registers. These require a privileged (kernel) context to access
-        Control [, #cr _ 0..32] @ Custom(RegisterKind::System) = RegisterKind::System,
+        Control [_, #cr _ 0..32] @ Custom(RegisterKind::System) = RegisterKind::System,
         /// Debug Registers. These require a privileged (kernel) context to access
-        Debug [, #dr _ 0..32] @ Custom(RegisterKind::System) = RegisterKind::System,
+        Debug [_, #dr _ 0..32] @ Custom(RegisterKind::System) = RegisterKind::System,
         /// Extended (XSAVE) Control Registers. These can be read in any mode (provided the feature is available) but can only be written in privileged code
-        ExtControl [, #xcr _ 0..32] (8) @ Custom(RegisterKind::System) = RegisterKind::System,
+        ExtControl [_, #xcr _ 0..32] (8) @ Custom(RegisterKind::System) = RegisterKind::System,
         /// Synthetic register group for the 3 system registers maintained by x87 (fcw: Floating-point Control Word, fsw: Floating-point Status word, and ftw: Floating-point Tag Word)
         X87SysReg [fcw, fsw, ftw] (2) @ Custom(RegisterKind::System) = RegisterKind::System,
         /// Synthetic register group for the mxcsr register
         SseSysReg [mxcsr] (4) @ Custom(RegisterKind::System) = RegisterKind::System,
+
+        Flags [cf, _, pf, _, af, _, zf, sf, _, _, _, of] (1) @ Condition = RegisterKind::ConditionCode,
     }
 }
 
@@ -466,7 +482,6 @@ pub enum GprName {
 }
 
 impl GprName {
-
     pub const AX_REGNO: u8 = Self::ax as u8;
     pub const CX_REGNO: u8 = Self::bx as u8;
     pub const DX_REGNO: u8 = Self::dx as u8;
@@ -708,6 +723,7 @@ impl RegisterSpec for X86Register {
             X86Register::Control(_) | X86Register::Debug(_) | X86Register::ExtControl(_) => None,
             X86Register::X87SysReg(n) => Some(0x68 | n as u32),
             X86Register::SseSysReg(n) => Some(0x6C | n as u32),
+            X86Register::Flags(_) => None,
         }
     }
 
@@ -810,7 +826,7 @@ impl X86OperandKind {
                 let reg: X86Register = reg.downcast().unwrap();
 
                 reg.class() == *rc
-            },
+            }
             (X86OperandKind::Register(x86_register_class), _) => false,
             (X86OperandKind::Immediate(cl), Operand::Immediate(val)) => {
                 let sval = (*val) as i128;
@@ -819,15 +835,21 @@ impl X86OperandKind {
                 match sz {
                     1 => (0..256).contains(val) | (-128..128).contains(&sval),
                     2 => (0..65536).contains(val) | (-32768..32768).contains(&sval),
-                    4 => (0..((u32::MAX as u128)+1)).contains(val) | ((i32::MIN as i128)..((i32::MAX as i128) + 1)).contains(&sval),
-                    8 => (0..((u64::MAX as u128)+1)).contains(val) | ((i64::MIN as i128)..((i64::MAX as i128) + 1)).contains(&sval),
-                    10 => (0..((1 << 80))).contains(val) | ((!0 << 79)..(1 << 79)).contains(&sval),
+                    4 => {
+                        (0..((u32::MAX as u128) + 1)).contains(val)
+                            | ((i32::MIN as i128)..((i32::MAX as i128) + 1)).contains(&sval)
+                    }
+                    8 => {
+                        (0..((u64::MAX as u128) + 1)).contains(val)
+                            | ((i64::MIN as i128)..((i64::MAX as i128) + 1)).contains(&sval)
+                    }
+                    10 => (0..(1 << 80)).contains(val) | ((!0 << 79)..(1 << 79)).contains(&sval),
                     16 => true,
-                    _ => panic!("Size not allowed in immediate")
+                    _ => panic!("Size not allowed in immediate"),
                 }
-            },
-            (X86OperandKind::Immediate(_), Operand::AbsSymbol(..)) |
-            (X86OperandKind::Immediate(_), Operand::RelSymbol(..)) => true,
+            }
+            (X86OperandKind::Immediate(_), Operand::AbsSymbol(..))
+            | (X86OperandKind::Immediate(_), Operand::RelSymbol(..)) => true,
             (X86OperandKind::Immediate(_), _) => false,
             (X86OperandKind::Memory(cl), Operand::Memory(mem)) => {
                 if let Some(cl) = cl {
@@ -845,16 +867,20 @@ impl X86OperandKind {
                 match mem.addr.index.and_then(Register::downcast::<X86Register>) {
                     Some(X86Register::Word(_) | X86Register::Double(_) | X86Register::Quad(_)) => {}
                     None => {}
-                    _ => return false
+                    _ => return false,
                 }
 
                 match mem.addr.scale.get() {
                     1 | 2 | 4 | 8 => true,
-                    _ => false
+                    _ => false,
                 }
-            },
+            }
             (X86OperandKind::Memory(_), _) => false,
-            (X86OperandKind::RelAddr(sz), Operand::RelSymbol(_, _)) if *sz == mode.displacement_size() => true,
+            (X86OperandKind::RelAddr(sz), Operand::RelSymbol(_, _))
+                if *sz == mode.displacement_size() =>
+            {
+                true
+            }
             (X86OperandKind::RelAddr(_), _) => false,
             (X86OperandKind::Vsib(cl), Operand::Memory(mem)) => {
                 if let Some((cl, value_size)) = cl.zip(mem.value_size) {
@@ -871,12 +897,12 @@ impl X86OperandKind {
 
                 match mem.addr.index.and_then(Register::downcast::<X86Register>) {
                     Some(X86Register::Xmm(_) | X86Register::Ymm(_) | X86Register::Zmm(_)) => {}
-                    _ => return false
+                    _ => return false,
                 }
 
                 match mem.addr.scale.get() {
                     1 | 2 | 4 | 8 => true,
-                    _ => false
+                    _ => false,
                 }
             }
             (X86OperandKind::Vsib(_), _) => false,
@@ -904,17 +930,17 @@ pub enum X86OperandEncoding {
 
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
 pub enum X86EvexEncodingKind {
-    Avx512 {w: bool, b: bool},
-    VexPromoted { w: bool, nf: bool},
-    LegacyPromoted {nf: bool},
+    Avx512 { w: bool, b: bool },
+    VexPromoted { w: bool, nf: bool },
+    LegacyPromoted { nf: bool },
 }
 
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
 pub enum X86EncodingPrefix {
     Default,
-    Vex{w: bool},
-    Xop{w: bool},
-    Evex{evex_kind: X86EvexEncodingKind},
+    Vex { w: bool },
+    Xop { w: bool },
+    Evex { evex_kind: X86EvexEncodingKind },
 }
 
 struct X86OpcodeSpec<'a> {
@@ -946,14 +972,51 @@ impl X86DefaultOpsizeMode {
     }
 }
 
+#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ConditionCode {
+    Overflow = 0,
+    NotOverflow = 1,
+    Carry = 2,
+    NotCarry = 3,
+    Zero = 4,
+    NotZero = 5,
+    BelowEqual = 6,
+    Above = 7,
+    Sign = 8,
+    NotSign = 9,
+    ParityEven = 10,
+    ParityOdd = 11,
+    Less = 12,
+    GreaterEqual = 13,
+    LessEqual = 14,
+    Greater = 15,
+}
+
+const impl TryAsU64Raw for ConditionCode {
+    fn from_val(val: u64) -> Option<Self> {
+        if val < 16 {
+            Some(unsafe { core::mem::transmute(val as u8) })
+        } else {
+            None
+        }
+    }
+}
+
+const impl TryIntoU64Raw for ConditionCode {
+    fn into_u64(self) -> u64 {
+        self as u64
+    }
+}
+
 macro_rules! x86_instructions {
     {
         $(#[$meta:meta])*
         $vis:vis enum $name:ident {
             $(!prefix $(#[$prefix_meta:meta])* $prefix_name:ident ($prefix_mnemonic:literal) = $prefix_opcode:literal;)*
-            $($(#[$instr_meta:meta])*  $instr_name:ident ($mnemonic:literal) $(osize $opsize_spec:ident)?{
+            $($(#[$instr_meta:meta])*  $instr_name:ident ($mnemonic:literal) $($(osize $opsize_spec:ident)? $(+CC $(@$_cc_t:tt)?)? {
                 $($(osize $osize:ident $(spec $instr_opsize_spec:ident)?)? $(asize $asize:ident)? $(xsize $xsize:ident)? $(prefixes [$($allowed_prefix:ident),* $(,)?])? [$($enc:ident $(($($enc_tt:tt)*))? @ $($op:ident $(($($op_tt:tt)*))?)|+),* $(,)?] $($mode:pat)? => $($($encoding_prefixes:ident $({$($encp_tt:tt)*})?)|+)? $opcode:literal $(/ $r_opext:literal)?),+ $(,)?
-            })*
+            })? $(= ALU $alu_pos:literal)?;)*
         }
     } => {
 
@@ -968,12 +1031,40 @@ macro_rules! x86_instructions {
             $(
                 #[doc = ::core::concat!("The `", $mnemonic, "` instruction")]
                 $(#[$instr_meta])*
-                $instr_name
+                $instr_name $($((ConditionCode $(@$_cc_t)?))?)?
             ),*
         }
 
         impl $name {
-            const ALL_OPCODES: [Self; ${count($instr_name)} + ${count($prefix_name)}] = [$(Self::$prefix_name,)* $(Self::$instr_name),*];
+
+            const OPCODE_COUNT: usize = {
+
+                0 $(
+                    ${ignore($instr_name)}
+                    + ($($(16, $($_cc_t)?)?)? 1,).0
+                )* + ${count($prefix_name)}
+            };
+
+            const ALL_OPCODES: [Self; Self::OPCODE_COUNT] = [$(Self::$prefix_name,)* $(
+                Self::$instr_name
+                $($((ConditionCode::Overflow) $(# $_cc_t)?,
+                Self::$instr_name (ConditionCode::NotOverflow),
+                Self::$instr_name (ConditionCode::Carry),
+                Self::$instr_name (ConditionCode::NotCarry),
+                Self::$instr_name (ConditionCode::Zero),
+                Self::$instr_name (ConditionCode::NotZero),
+                Self::$instr_name (ConditionCode::BelowEqual),
+                Self::$instr_name (ConditionCode::Above),
+                Self::$instr_name (ConditionCode::Sign),
+                Self::$instr_name (ConditionCode::NotSign),
+                Self::$instr_name (ConditionCode::ParityEven),
+                Self::$instr_name (ConditionCode::ParityOdd),
+                Self::$instr_name (ConditionCode::Less),
+                Self::$instr_name (ConditionCode::GreaterEqual),
+                Self::$instr_name (ConditionCode::LessEqual),
+                Self::$instr_name (ConditionCode::Greater)
+                )?)?
+            ),*];
         }
 
         const impl  $crate::traits::AsId<$crate::mach::Opcode> for $name {}
@@ -982,7 +1073,29 @@ macro_rules! x86_instructions {
             fn name(&self) -> &'static str {
                 match self {
                     $(Self::$prefix_name => $prefix_mnemonic,)*
-                    $(Self::$instr_name => $mnemonic),*
+                    $(Self::$instr_name $($((cc $(# $_cc_t)?))?)? => {
+                        match ((), $($(cc $(# $_cc_t)?)?)?) {
+                            $($(
+                                (() $(# $_cc_t)?, ConditionCode::Overflow) => ::core::concat!($mnemonic, "o"),
+                                ((), ConditionCode::NotOverflow) => ::core::concat!($mnemonic, "no"),
+                                ((), ConditionCode::Carry) => ::core::concat!($mnemonic, "c"),
+                                ((), ConditionCode::NotCarry) => ::core::concat!($mnemonic, "nc"),
+                                ((), ConditionCode::Zero) => ::core::concat!($mnemonic, "z"),
+                                ((), ConditionCode::NotZero) => ::core::concat!($mnemonic, "nz"),
+                                ((), ConditionCode::BelowEqual) => ::core::concat!($mnemonic, "be"),
+                                ((), ConditionCode::Above) => ::core::concat!($mnemonic, "a"),
+                                ((), ConditionCode::Sign) => ::core::concat!($mnemonic, "s"),
+                                ((), ConditionCode::NotSign) => ::core::concat!($mnemonic, "ns"),
+                                ((), ConditionCode::ParityEven) => ::core::concat!($mnemonic, "pe"),
+                                ((), ConditionCode::ParityOdd) => ::core::concat!($mnemonic, "po"),
+                                ((), ConditionCode::Less) => ::core::concat!($mnemonic, "l"),
+                                ((), ConditionCode::GreaterEqual) => ::core::concat!($mnemonic, "ge"),
+                                ((), ConditionCode::LessEqual) => ::core::concat!($mnemonic, "le"),
+                                ((), ConditionCode::Greater) => ::core::concat!($mnemonic, "g"),
+                            )?)?
+                            _ => $mnemonic
+                        }
+                    }),*
                 }
             }
         }
@@ -994,50 +1107,57 @@ macro_rules! x86_instructions {
                 match *self {
                     $(Self::$prefix_name => unreachable!(),)*
                     $(
-                        Self::$instr_name => {
-                            let default_opsize = ($(const { X86DefaultOpsizeMode::$opsize_spec },)? X86DefaultOpsizeMode::Default,).0;
+                        Self::$instr_name $($((cc $(# $_cc_t)?))?)? => {
                             $(
-                                if (|| {
-                                    $({use X86Mode::*; if let $mode = mode {} else {return false;}})?
+                                let opcode_disp = 0u32 $(+ (cc as u32) $(# $_cc_t)?)?;
+                                let default_opsize = ($(const { X86DefaultOpsizeMode::$opsize_spec },)? X86DefaultOpsizeMode::Default,).0;
+                                $(
+                                    if (|| {
+                                        $({use X86Mode::*; if let $mode = mode {} else {return false;}})?
 
-                                    true $( && 
-                                        ({
-                                            use X86RegisterClass::*;
-                                            use X86OperandKind::*;
-                                            let op = &oprs[${index()}];
+                                        true $( &&
+                                            ({
+                                                use X86RegisterClass::*;
+                                                use X86OperandKind::*;
+                                                let op = &oprs[${index()}];
 
-                                            $(({
-                                                let opkind = $op $(($($op_tt)*))?;
+                                                $(({
+                                                    let opkind = $op $(($($op_tt)*))?;
 
-                                                opkind.operand_matches(op, mode)
-                                            }))||+
+                                                    opkind.operand_matches(op, mode)
+                                                }))||+
+                                            })
+                                        )*
+                                    })() {
+                                        use GprSize::*;
+                                        use X86OperandEncoding::*;
+
+                                        let per_spec_default_opsize = ($($(const { X86DefaultOpsizeMode:: $instr_opsize_spec},)?)? default_opsize,).0;
+
+                                        return Some(X86OpcodeSpec {
+                                            op_enc: const { &[$($enc $(($($enc_tt)*))?),*]},
+                                            encoding_prefixes: ($(const{&[$(X86EncodingPrefix:: $encoding_prefixes $(($($encp_tt)*))?),*]},)? const { &[X86EncodingPrefix::Default]},).0,
+                                            opcode: $opcode + opcode_disp,
+                                            op_ext: ($(const { Some(X86RegnoR::new($r_opext))},)? None::<X86RegnoR>,).0,
+                                            ops: oprs,
+                                            op_size: ($(const {Some($osize)},)? None::<GprSize>,).0,
+                                            addr_size: ($(const {Some($asize)},)? None::<GprSize>,).0,
+                                            def_op_size: per_spec_default_opsize.opsize(mode),
+                                            allowed_prefixes: const { &[$($($allowed_prefix),*)?]},
+                                            force_xmm_size: ($(const { Some($xsize)},)? None::<XmmSize>,).0,
                                         })
-                                    )*
-                                })() {
-                                    use GprSize::*;
-                                    use X86OperandEncoding::*;
 
-                                    let per_spec_default_opsize = ($($(const { X86DefaultOpsizeMode:: $instr_opsize_spec},)?)? default_opsize,).0;
+                                    }
+                                )*
+                                return None;
+                            )?
 
-                                    return Some(X86OpcodeSpec {
-                                        op_enc: const { &[$($enc $(($($enc_tt)*))?),*]},
-                                        encoding_prefixes: ($(const{&[$(X86EncodingPrefix:: $encoding_prefixes $(($($encp_tt)*))?),*]},)? const { &[X86EncodingPrefix::Default]},).0,
-                                        opcode: $opcode,
-                                        op_ext: ($(const { Some(X86RegnoR::new($r_opext))},)? None::<X86RegnoR>,).0,
-                                        ops: oprs,
-                                        op_size: ($(const {Some($osize)},)? None::<GprSize>,).0,
-                                        addr_size: ($(const {Some($asize)},)? None::<GprSize>,).0,
-                                        def_op_size: per_spec_default_opsize.opsize(mode),
-                                        allowed_prefixes: const { &[$($($allowed_prefix),*)?]},
-                                        force_xmm_size: ($(const { Some($xsize)},)? None::<XmmSize>,).0,
-                                    })
-
-                                }
-                            )*
-
-                            None
+                            $(
+                                Self::alu_spec(oprs, const { X86RegnoR::from_bits($alu_pos) }, mode)
+                            )?
                         }
                     )*
+
                 }
             }
         }
@@ -1062,24 +1182,14 @@ x86_instructions! {
         BranchNotTaken("ntaken") = 0x2E;
         !prefix
         BranchTaken("taken") = 0x3E;
-        Add ("add") {
-            [M @ Memory(Some(Byte)) | Register(Byte), R @ Register(Byte)] => 0x00,
-            [M @ Memory(Some(Word)) | Register(Word) | Memory(Some(Double)) | Register(Double) | Memory(Some(Quad)) | Register(Quad), I(Byte) @ Immediate(Byte)] => 0x83 /0,
-        }
-        Sub ("sub") {
-            [M @ Memory(Some(Byte)) | Register(Byte), R @ Register(Byte)] => 0x28,
-            [M @ Memory(Some(Word)) | Register(Word) | Memory(Some(Double)) | Register(Double) | Memory(Some(Quad)) | Register(Quad), I(Byte) @ Immediate(Byte)] => 0x83 /5,
-        }
-        Or ("sub") {
-            [M @ Memory(Some(Byte)) | Register(Byte), R @ Register(Byte)] => 0x08,
-        }
-        And ("and") {
-            [M @ Memory(Some(Byte)) | Register(Byte), R @ Register(Byte)] => 0x20,
-        }
-        Xor ("xor") {
-            [M @ Memory(Some(Byte)) | Register(Byte), R @ Register(Byte)] => 0x30,
-            [M @ Memory(Some(Word)) | Register(Word) | Memory(Some(Double)) | Register(Double) | Memory(Some(Quad)) | Register(Quad), R @ Register(Word) | Register(Double) | Register(Quad)] => 0x31,
-        }
+        Add ("add") = ALU 0;
+        Or ("or") = ALU 1;
+        Adc ("adc") = ALU 2;
+        Sbb ("sbb") = ALU 3;
+        And ("and") = ALU 4;
+        Sub ("sub") = ALU 5;
+        Xor ("xor") = ALU 6;
+        Cmp ("cmp") = ALU 7;
         Mov ("mov") {
             [M @ Memory(Some(Byte)) | Register(Byte), R @ Register(Byte)] => 0x88,
             [R @ Register(Word), I(Word) @ Immediate(Word)] => 0xB8,
@@ -1087,58 +1197,457 @@ x86_instructions! {
             [R @ Register(Quad), I(Double) @ Immediate(Double)] => 0xB8,
             [M @ Memory(Some(Word)) | Register(Word) | Memory(Some(Double)) | Register(Double) | Memory(Some(Quad)) | Register(Quad), R @ Register(Word) | Register(Double) | Register(Quad)] => 0x89,
             [R @ Register(Word) | Register(Double) | Register(Quad), M @ Memory(Some(Word)) | Register(Word) | Memory(Some(Double)) | Register(Double) | Memory(Some(Quad)) | Register(Quad)] => 0x8B,
-        }
+        };
         Lea ("lea") {
             [R @ Register(Word), M @  Memory(None)] => 0x8D,
             [R @ Register(Double), M @  Memory(None)] => 0x8D,
             [R @ Register(Quad), M @  Memory(None)] Long => 0x8D,
-        }
+        };
         Call ("call") {
             [Rel(Word) @ RelAddr(GprSize::Word)] => 0xE8,
             [Rel(Double) @ RelAddr(GprSize::Double)] => 0xE8,
-        }
+        };
         Jump ("jmp") {
             [Rel(Word) @ RelAddr(GprSize::Word)] => 0xE9,
             [Rel(Double) @ RelAddr(GprSize::Double)] => 0xE9,
-        }
+        };
+
+        Jcc ("j") + CC{
+            [Rel(Byte) @ RelAddr(GprSize::Byte)] => 0x70,
+            [Rel(Word) @ RelAddr(GprSize::Word)] => 0x0F80,
+            [Rel(Double) @ RelAddr(GprSize::Double)] => 0x0F80,
+        };
+
+        Setcc ("set") + CC {
+            [M @ Memory(Some(Byte)) | Register(Byte)] => 0x0F90 /0,
+        };
+
+        Cmovcc ("cmov") + CC {
+            [R @ Register(Word), M @ Register(Word) | Memory(Some(Word))] => 0x0F40,
+            [R @ Register(Double), M @ Register(Double) | Memory(Some(Double))] => 0x0F40,
+            [R @ Register(Quad), M @ Register(Quad) | Memory(Some(Quad))] => 0x0F40,
+        };
 
         Ud2 ("ud2") {
             [] => 0x0F0B
-        }
-        Push ("push") {
+        };
+        Push ("push") osize Long {
             [O @ Register(Word) | Register(Double) | Register(Quad)] => 0x50,
-        }
-        Pop ("pop") {
+        };
+        Pop ("pop") osize Long {
             [O @ Register(Word) | Register(Double) | Register(Quad)] => 0x58,
-        }
+        };
         Ret ("ret") {
             [] => 0xC3,
             [I(Byte) @ Immediate(X86RegisterClass::Byte)] => 0xC2
-        }
+        };
         Int3 ("int3") {
             [] => 0xCC
-        }
+        };
         Int1 ("int1") {
             [] => 0xF1
-        }
+        };
         IntO ("into") {
             [] => 0xCE
-        }
+        };
         Int ("int") {
             [I(Byte) @ Immediate(X86RegisterClass::Byte)] => 0xCD,
+        };
+    }
+}
+
+macro_rules! ce {
+    [$($expr:expr),*] => {
+        const {
+            use X86OperandEncoding::*;
+            #[allow(unused_imports)]
+            use GprSize::*;
+
+            &[$($expr),*] as &[_]
         }
     }
 }
 
 impl X86Opcode {
+    fn alu_spec<'a>(
+        ops: &'a [Operand],
+        base: X86RegnoR,
+        mode: X86Mode,
+    ) -> Option<X86OpcodeSpec<'a>> {
+        let (width, encoding) = match ops {
+            [Operand::Register(r1), Operand::Register(r2)] => {
+                let r1 = r1.downcast::<X86Register>().unwrap();
+                let r2 = r2.downcast::<X86Register>().unwrap();
+
+                let width = match (r1.class(), r2.class()) {
+                    (
+                        X86RegisterClass::Byte | X86RegisterClass::ByteLegacy,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteLegacy,
+                    ) => GprSize::Byte,
+                    (
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                    ) => GprSize::Byte,
+                    (X86RegisterClass::Word, X86RegisterClass::Word) => GprSize::Word,
+                    (X86RegisterClass::Double, X86RegisterClass::Double) => GprSize::Double,
+                    (X86RegisterClass::Quad, X86RegisterClass::Quad) => GprSize::Quad,
+                    _ => return None,
+                };
+
+                (width, ce![M, R])
+            }
+            [Operand::Memory(mem), Operand::Register(r)] => {
+                let r = r.downcast::<X86Register>().unwrap();
+
+                let width = match (mem.value_size, r.class()) {
+                    (
+                        None | Some(1),
+                        X86RegisterClass::Byte
+                        | X86RegisterClass::ByteLegacy
+                        | X86RegisterClass::ByteRex,
+                    ) => GprSize::Byte,
+                    (None | Some(2), X86RegisterClass::Word) => GprSize::Word,
+                    (None | Some(4), X86RegisterClass::Double) => GprSize::Double,
+                    (None | Some(8), X86RegisterClass::Quad) => GprSize::Quad,
+                    _ => return None,
+                };
+
+                (width, ce![M, R])
+            }
+            [Operand::Register(r), Operand::Memory(mem)] => {
+                let r = r.downcast::<X86Register>().unwrap();
+
+                let width = match (mem.value_size, r.class()) {
+                    (
+                        None | Some(1),
+                        X86RegisterClass::Byte
+                        | X86RegisterClass::ByteLegacy
+                        | X86RegisterClass::ByteRex,
+                    ) => GprSize::Byte,
+                    (None | Some(2), X86RegisterClass::Word) => GprSize::Word,
+                    (None | Some(4), X86RegisterClass::Double) => GprSize::Double,
+                    (None | Some(8), X86RegisterClass::Quad) => GprSize::Quad,
+                    _ => return None,
+                };
+
+                (width, ce![R, M])
+            }
+            [Operand::Register(r), Operand::Immediate(val)] => {
+                let r = r.downcast::<X86Register>().unwrap();
+
+                match ((*val) as i128, r.class(), r.regno()) {
+                    (-128..256, X86RegisterClass::Byte | X86RegisterClass::ByteLegacy, 0) => {
+                        (GprSize::Byte, ce![Imp, I(Byte)])
+                    }
+                    (
+                        -128..256,
+                        X86RegisterClass::Byte
+                        | X86RegisterClass::ByteLegacy
+                        | X86RegisterClass::ByteRex,
+                        _,
+                    ) => (GprSize::Byte, ce![M, I(Byte)]),
+                    (-32768..65536, X86RegisterClass::Word, 0) => {
+                        (GprSize::Word, ce![Imp, I(Word)])
+                    }
+                    (-2147483648..4294967296, X86RegisterClass::Double, 0) => {
+                        (GprSize::Double, ce![Imp, I(Double)])
+                    }
+                    (-2147483648..4294967296, X86RegisterClass::Quad, 0) => {
+                        (GprSize::Quad, ce![Imp, I(Double)])
+                    }
+                    (-128..128, X86RegisterClass::Word, _) => (GprSize::Word, ce![M, I(Byte)]),
+                    (-32768..65536, X86RegisterClass::Word, _) => (GprSize::Word, ce![M, I(Word)]),
+                    (-128..128, X86RegisterClass::Double, _) => (GprSize::Double, ce![M, I(Byte)]),
+                    (-128..128, X86RegisterClass::Quad, _) => (GprSize::Quad, ce![M, I(Byte)]),
+                    (-2147483648..4294967296, X86RegisterClass::Double, _) => {
+                        (GprSize::Double, ce![M, I(Double)])
+                    }
+                    (-2147483648..4294967296, X86RegisterClass::Quad, _) => {
+                        (GprSize::Quad, ce![M, I(Double)])
+                    }
+                    _ => return None,
+                }
+            }
+            [Operand::Memory(m), Operand::Immediate(val)] => {
+                let width = GprSize::from_size(m.value_size? as u32);
+
+                match ((*val) as i128, width) {
+                    (-128..256, GprSize::Byte) => (GprSize::Byte, ce![M, I(Byte)]),
+                    (-128..128, GprSize::Word) => (GprSize::Word, ce![M, I(Byte)]),
+                    (-32768..65536, GprSize::Word) => (GprSize::Word, ce![M, I(Word)]),
+                    (-128..128, GprSize::Double) => (GprSize::Double, ce![M, I(Byte)]),
+                    (-2147483648..4294967296, GprSize::Double) => {
+                        (GprSize::Double, ce![M, I(Double)])
+                    }
+                    (-128..128, GprSize::Quad) => (GprSize::Quad, ce![M, I(Byte)]),
+                    (-2147483648..4294967296, GprSize::Quad) => (GprSize::Quad, ce![M, I(Double)]),
+                    _ => return None,
+                }
+            }
+            [
+                Operand::Register(rd),
+                Operand::Register(rsrc1),
+                Operand::Register(rsrc2),
+            ] => {
+                let rd = rd.downcast::<X86Register>().unwrap();
+                let rsrc1 = rsrc1.downcast::<X86Register>().unwrap();
+                let rsrc2 = rsrc2.downcast::<X86Register>().unwrap();
+
+                let width = match (rd.class(), rsrc1.class(), rsrc2.class()) {
+                    (
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                    ) => GprSize::Byte,
+                    (X86RegisterClass::Word, X86RegisterClass::Word, X86RegisterClass::Word) => {
+                        GprSize::Word
+                    }
+                    (
+                        X86RegisterClass::Double,
+                        X86RegisterClass::Double,
+                        X86RegisterClass::Double,
+                    ) => GprSize::Double,
+                    (X86RegisterClass::Quad, X86RegisterClass::Quad, X86RegisterClass::Quad) => {
+                        GprSize::Quad
+                    }
+                    _ => return None,
+                };
+
+                (width, ce![V, M, R])
+            }
+            [
+                Operand::Register(rd),
+                Operand::Memory(m),
+                Operand::Register(rsrc2),
+            ] => {
+                let rd = rd.downcast::<X86Register>().unwrap();
+                let rsrc2 = rsrc2.downcast::<X86Register>().unwrap();
+
+                let width = match (rd.class(), m.value_size, rsrc2.class()) {
+                    (
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        None | Some(1),
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                    ) => GprSize::Byte,
+                    (X86RegisterClass::Word, None | Some(2), X86RegisterClass::Word) => {
+                        GprSize::Word
+                    }
+                    (X86RegisterClass::Double, None | Some(4), X86RegisterClass::Double) => {
+                        GprSize::Double
+                    }
+                    (X86RegisterClass::Quad, None | Some(8), X86RegisterClass::Quad) => {
+                        GprSize::Quad
+                    }
+                    _ => return None,
+                };
+
+                (width, ce![V, M, R])
+            }
+            [
+                Operand::Register(rd),
+                Operand::Register(rsrc2),
+                Operand::Memory(m),
+            ] => {
+                let rd = rd.downcast::<X86Register>().unwrap();
+                let rsrc2 = rsrc2.downcast::<X86Register>().unwrap();
+
+                let width = match (rd.class(), m.value_size, rsrc2.class()) {
+                    (
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        None | Some(1),
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                    ) => GprSize::Byte,
+                    (X86RegisterClass::Word, None | Some(2), X86RegisterClass::Word) => {
+                        GprSize::Word
+                    }
+                    (X86RegisterClass::Double, None | Some(4), X86RegisterClass::Double) => {
+                        GprSize::Double
+                    }
+                    (X86RegisterClass::Quad, None | Some(8), X86RegisterClass::Quad) => {
+                        GprSize::Quad
+                    }
+                    _ => return None,
+                };
+
+                (width, ce![V, R, M])
+            }
+
+            [
+                Operand::Register(rd),
+                Operand::Register(rs),
+                Operand::Immediate(val),
+            ] => {
+                let rd = rd.downcast::<X86Register>().unwrap();
+                let rs = rs.downcast::<X86Register>().unwrap();
+
+                match ((*val) as i128, rd.class(), rs.class()) {
+                    (
+                        -128..256,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                    ) => (GprSize::Byte, ce![V, M, I(Byte)]),
+                    (-128..128, X86RegisterClass::Word, X86RegisterClass::Word) => {
+                        (GprSize::Word, ce![M, I(Byte)])
+                    }
+                    (-32768..65536, X86RegisterClass::Word, X86RegisterClass::Word) => {
+                        (GprSize::Word, ce![M, I(Word)])
+                    }
+                    (-128..128, X86RegisterClass::Double, X86RegisterClass::Double) => {
+                        (GprSize::Double, ce![M, I(Byte)])
+                    }
+                    (
+                        -2147483648..4294967296,
+                        X86RegisterClass::Double,
+                        X86RegisterClass::Double,
+                    ) => (GprSize::Double, ce![V, M, I(Double)]),
+                    (-128..128, X86RegisterClass::Quad, X86RegisterClass::Quad) => {
+                        (GprSize::Quad, ce![M, I(Byte)])
+                    }
+                    (-2147483648..4294967296, X86RegisterClass::Quad, X86RegisterClass::Quad) => {
+                        (GprSize::Quad, ce![V, M, I(Double)])
+                    }
+                    _ => return None,
+                }
+            }
+            [
+                Operand::Register(rd),
+                Operand::Memory(m),
+                Operand::Immediate(val),
+            ] => {
+                let rd = rd.downcast::<X86Register>().unwrap();
+
+                match ((*val) as i128, rd.class(), m.value_size) {
+                    (
+                        -128..256,
+                        X86RegisterClass::Byte | X86RegisterClass::ByteRex,
+                        None | Some(1),
+                    ) => (GprSize::Byte, ce![V, M, I(Byte)]),
+                    (-128..128, X86RegisterClass::Word, None | Some(2)) => {
+                        (GprSize::Word, ce![M, I(Byte)])
+                    }
+                    (-32768..65536, X86RegisterClass::Word, None | Some(2)) => {
+                        (GprSize::Word, ce![M, I(Word)])
+                    }
+                    (-128..128, X86RegisterClass::Double, None | Some(4)) => {
+                        (GprSize::Double, ce![M, I(Byte)])
+                    }
+                    (-2147483648..4294967296, X86RegisterClass::Double, None | Some(4)) => {
+                        (GprSize::Double, ce![V, M, I(Double)])
+                    }
+                    (-128..128, X86RegisterClass::Quad, None | Some(8)) => {
+                        (GprSize::Quad, ce![M, I(Byte)])
+                    }
+                    (-2147483648..4294967296, X86RegisterClass::Quad, None | Some(8)) => {
+                        (GprSize::Quad, ce![V, M, I(Double)])
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+
+        let (encoding_prefixes, rest) = match encoding {
+            [X86OperandEncoding::V, rest @ ..] => {
+                if mode == X86Mode::Long {
+                    (
+                        const {
+                            &[X86EncodingPrefix::Evex {
+                                evex_kind: X86EvexEncodingKind::LegacyPromoted { nf: false },
+                            }] as &[_]
+                        },
+                        rest,
+                    )
+                } else {
+                    return None;
+                }
+            }
+            rest @ [_, _] => {
+                if mode == X86Mode::Long {
+                    (
+                        const {
+                            &[
+                                X86EncodingPrefix::Default,
+                                X86EncodingPrefix::Evex {
+                                    evex_kind: X86EvexEncodingKind::LegacyPromoted { nf: false },
+                                },
+                            ] as &[_]
+                        },
+                        rest,
+                    )
+                } else {
+                    (const { &[X86EncodingPrefix::Default] as &[_] }, rest)
+                }
+            }
+            _ => unreachable!(),
+        };
+
+        let base_opc = base.get() * 8;
+
+        let (opc, openc) = match (width, rest) {
+            (GprSize::Byte, [X86OperandEncoding::M, X86OperandEncoding::R]) => (base_opc + 0, None),
+            (
+                GprSize::Word | GprSize::Double | GprSize::Quad,
+                [X86OperandEncoding::M, X86OperandEncoding::R],
+            ) => (base_opc + 1, None),
+            (GprSize::Byte, [X86OperandEncoding::R, X86OperandEncoding::M]) => (base_opc + 2, None),
+            (
+                GprSize::Word | GprSize::Double | GprSize::Quad,
+                [X86OperandEncoding::R, X86OperandEncoding::M],
+            ) => (base_opc + 3, None),
+            (GprSize::Byte, [X86OperandEncoding::Imp, X86OperandEncoding::I(_)]) => {
+                (base_opc + 4, None)
+            }
+            (
+                GprSize::Word | GprSize::Double | GprSize::Quad,
+                [X86OperandEncoding::Imp, X86OperandEncoding::I(_)],
+            ) => (base_opc + 5, None),
+            (GprSize::Byte, [X86OperandEncoding::M, X86OperandEncoding::I(_)]) => {
+                (0x80, Some(base))
+            }
+            (
+                GprSize::Word | GprSize::Double | GprSize::Quad,
+                [X86OperandEncoding::M, X86OperandEncoding::I(GprSize::Byte)],
+            ) => (0x83, Some(base)),
+            (
+                GprSize::Word | GprSize::Double | GprSize::Quad,
+                [X86OperandEncoding::M, X86OperandEncoding::I(_)],
+            ) => (0x81, Some(base)),
+            _ => unreachable!(),
+        };
+
+        let allowed_prefixes = match ops {
+            [Operand::Memory(_), _] => const { &[X86Opcode::Lock] as &[_] },
+            _ => const { &[] as &[_] },
+        };
+
+        Some(X86OpcodeSpec {
+            op_enc: encoding,
+            ops,
+            encoding_prefixes,
+            op_ext: openc,
+            opcode: opc as u32,
+            op_size: Some(width),
+            def_op_size: mode.default_op_size(),
+            addr_size: None,
+            force_xmm_size: None,
+            allowed_prefixes,
+        })
+    }
+
     pub fn encode(instr: &Instruction, gmode: X86Mode) -> X86Instruction {
-        let mode = instr.mode_override().and_then(MachineMode::downcast).unwrap_or(gmode);
+        let mode = instr
+            .mode_override()
+            .and_then(MachineMode::downcast)
+            .unwrap_or(gmode);
 
         let opcode = instr.opcode_as::<Self>().unwrap();
         let oprs = instr.operands();
 
         let Some(op) = opcode.spec(oprs, mode) else {
-            panic!("Cannot encode {} in {mode}", PrettyPrinter(instr, &X86, MachineMode::new(mode)));
+            panic!(
+                "Cannot encode {} in {mode}",
+                PrettyPrinter(instr, &X86, MachineMode::new(mode))
+            );
         };
 
         let [sse_prefix, escape0, escape1, opcode] = op.opcode.to_be_bytes();
@@ -1148,7 +1657,7 @@ impl X86Opcode {
         let map: X86Map = unsafe { core::mem::transmute(val) };
 
         let sse_prefix: Option<SsePrefix> = if sse_prefix != 0 {
-            Some(unsafe { core::mem::transmute(sse_prefix)})
+            Some(unsafe { core::mem::transmute(sse_prefix) })
         } else {
             None
         };
@@ -1160,18 +1669,35 @@ impl X86Opcode {
             let prefix: X86Opcode = prefix.downcast().unwrap();
 
             if !op.allowed_prefixes.contains(&prefix) {
-                panic!("Prefix {} is not allowed on this instruction", prefix.name());
+                panic!(
+                    "Prefix {} is not allowed on this instruction",
+                    prefix.name()
+                );
             }
 
             match prefix {
-                X86Opcode::Lock => {leg_prefix.insert(LegacyPrefix::Lock);},
-                X86Opcode::Repnz => {leg_prefix.insert(LegacyPrefix::Repnz);},
-                X86Opcode::Repz => {leg_prefix.insert(LegacyPrefix::Repz);},
-                X86Opcode::Rep => {leg_prefix.insert(LegacyPrefix::Repz);}, // Repz/0xF3 is interpreted as REP on some instructions
-                X86Opcode::Wait => {leg_prefix.insert(LegacyPrefix::FWait);},
-                X86Opcode::BranchNotTaken => {seg_override.insert(SegmentOverride::BRANCH_NOT_TAKEN);},
-                X86Opcode::BranchTaken => {seg_override.insert(SegmentOverride::BRANCH_TAKEN);},
-                _ => unreachable!("Not a prefix")
+                X86Opcode::Lock => {
+                    leg_prefix.insert(LegacyPrefix::Lock);
+                }
+                X86Opcode::Repnz => {
+                    leg_prefix.insert(LegacyPrefix::Repnz);
+                }
+                X86Opcode::Repz => {
+                    leg_prefix.insert(LegacyPrefix::Repz);
+                }
+                X86Opcode::Rep => {
+                    leg_prefix.insert(LegacyPrefix::Repz);
+                } // Repz/0xF3 is interpreted as REP on some instructions
+                X86Opcode::Wait => {
+                    leg_prefix.insert(LegacyPrefix::FWait);
+                }
+                X86Opcode::BranchNotTaken => {
+                    seg_override.insert(SegmentOverride::BRANCH_NOT_TAKEN);
+                }
+                X86Opcode::BranchTaken => {
+                    seg_override.insert(SegmentOverride::BRANCH_TAKEN);
+                }
+                _ => unreachable!("Not a prefix"),
             }
         }
 
@@ -1190,16 +1716,19 @@ impl X86Opcode {
             for op in op.ops {
                 match op {
                     Operand::Register(register) => {
-                        let Some(class) = register.downcast::<X86Register>().unwrap().gpr_size() else {continue};
+                        let Some(class) = register.downcast::<X86Register>().unwrap().gpr_size()
+                        else {
+                            continue;
+                        };
 
                         if let Some(sz) = op_sz {
-                            if sz!=class {
+                            if sz != class {
                                 panic!("Cannot encode instruction with different operand sizes");
                             }
                         } else {
                             op_sz = Some(class);
                         }
-                    },
+                    }
                     Operand::Memory(mem) => {
                         let class = match mem.value_size {
                             Some(1) => GprSize::Byte,
@@ -1221,20 +1750,20 @@ impl X86Opcode {
                                     }
                                 }
 
-                                continue
+                                continue;
                             }
-                            _ => continue
+                            _ => continue,
                         };
 
                         if let Some(sz) = op_sz {
-                            if sz!=class {
+                            if sz != class {
                                 panic!("Cannot encode instruction with different operand sizes");
                             }
                         } else {
                             op_sz = Some(class);
                         }
-                    },
-                   _ => {}
+                    }
+                    _ => {}
                 }
             }
 
@@ -1265,156 +1794,202 @@ impl X86Opcode {
 
         for (op, enc) in op.ops.iter().zip(op.op_enc) {
             match enc {
-                X86OperandEncoding::Imp => {},
-                X86OperandEncoding::ImpMemSrc => {
-                    match op {
-                        Operand::Memory(MemoryOperand{addr: Address{base: Some(reg), index: None, segment, disp: None, sym: None, rel: false, scale, }, ..}) => {
-                            if scale.get() != 1 {
-                                panic!("Cannot index this memory operand")
-                            }
-
-                            match segment.and_then(Register::downcast::<X86Register>) {
-                                Some(r) => {
-                                    seg_override = Some(SegmentOverride::from_sreg(r))
-                                }
-                                None => {}
-                            }
-
-                            let asize = match reg.downcast::<X86Register>().unwrap() {
-                                X86Register::Word(GprName::SI_REGNO) => {
-                                    GprSize::Word
-                                }
-                                X86Register::Double(GprName::SI_REGNO) => {
-                                    GprSize::Double
-                                }
-                                X86Register::Quad(GprName::SI_REGNO) => {
-                                    GprSize::Quad
-                                }
-                                r => panic!("Cannot refer to {r} in this instruction"),
-                            };
-
-                            if let Some(addr_size) = addr_size {
-                                if addr_size != asize {
-                                    panic!("Mixing address sizes in string instruction")
-                                }
-                            } else {
-                                addr_size = Some(asize);
-                            }
+                X86OperandEncoding::Imp => {}
+                X86OperandEncoding::ImpMemSrc => match op {
+                    Operand::Memory(MemoryOperand {
+                        addr:
+                            Address {
+                                base: Some(reg),
+                                index: None,
+                                segment,
+                                disp: None,
+                                sym: None,
+                                rel: false,
+                                scale,
+                            },
+                        ..
+                    }) => {
+                        if scale.get() != 1 {
+                            panic!("Cannot index this memory operand")
                         }
-                        _ => unreachable!("Illegal operand for instruction")
-                    }
-                },
-                X86OperandEncoding::ImpMemDest => {
-                    match op {
-                        Operand::Memory(MemoryOperand{addr: Address{base: Some(reg), index: None, segment, disp: None, sym: None, rel: false, scale, }, ..}) => {
-                            if scale.get() != 1 {
-                                panic!("Cannot index this memory operand")
-                            }
 
-                            match segment.and_then(Register::downcast::<X86Register>) {
-                                Some(X86Register::Segment(0)) | None => {}
-                                Some(_) => panic!("Operand cannot have a segment other than es"),
-                            }
-
-                            let asize = match reg.downcast::<X86Register>().unwrap() {
-                                X86Register::Word(GprName::DI_REGNO) => {
-                                    GprSize::Word
-                                }
-                                X86Register::Double(GprName::DI_REGNO) => {
-                                    GprSize::Double
-                                }
-                                X86Register::Quad(GprName::DI_REGNO) => {
-                                    GprSize::Quad
-                                }
-                                r => panic!("Cannot refer to {r} in this instruction"),
-                            };
-
-                            if let Some(addr_size) = addr_size {
-                                if addr_size != asize {
-                                    panic!("Mixing address sizes in string instruction")
-                                }
-                            } else {
-                                addr_size = Some(asize);
-                            }
+                        match segment.and_then(Register::downcast::<X86Register>) {
+                            Some(r) => seg_override = Some(SegmentOverride::from_sreg(r)),
+                            None => {}
                         }
-                        _ => unreachable!("Illegal operand for instruction")
+
+                        let asize = match reg.downcast::<X86Register>().unwrap() {
+                            X86Register::Word(GprName::SI_REGNO) => GprSize::Word,
+                            X86Register::Double(GprName::SI_REGNO) => GprSize::Double,
+                            X86Register::Quad(GprName::SI_REGNO) => GprSize::Quad,
+                            r => panic!("Cannot refer to {r} in this instruction"),
+                        };
+
+                        if let Some(addr_size) = addr_size {
+                            if addr_size != asize {
+                                panic!("Mixing address sizes in string instruction")
+                            }
+                        } else {
+                            addr_size = Some(asize);
+                        }
                     }
+                    _ => unreachable!("Illegal operand for instruction"),
                 },
-                X86OperandEncoding::Rel(sz) => {
-                    match op {
-                        Operand::Immediate(val) => imm = Some((*val as i64, sz.bits())),
-                        Operand::RelSymbol(reloc_sym, disp) => {
-                            imm_sym = Some(*reloc_sym);
-                            imm = Some((disp.map_or(0, NonZero::get), sz.bits()));
-                        },
-                        _ => todo!("illegal")
+                X86OperandEncoding::ImpMemDest => match op {
+                    Operand::Memory(MemoryOperand {
+                        addr:
+                            Address {
+                                base: Some(reg),
+                                index: None,
+                                segment,
+                                disp: None,
+                                sym: None,
+                                rel: false,
+                                scale,
+                            },
+                        ..
+                    }) => {
+                        if scale.get() != 1 {
+                            panic!("Cannot index this memory operand")
+                        }
+
+                        match segment.and_then(Register::downcast::<X86Register>) {
+                            Some(X86Register::Segment(0)) | None => {}
+                            Some(_) => panic!("Operand cannot have a segment other than es"),
+                        }
+
+                        let asize = match reg.downcast::<X86Register>().unwrap() {
+                            X86Register::Word(GprName::DI_REGNO) => GprSize::Word,
+                            X86Register::Double(GprName::DI_REGNO) => GprSize::Double,
+                            X86Register::Quad(GprName::DI_REGNO) => GprSize::Quad,
+                            r => panic!("Cannot refer to {r} in this instruction"),
+                        };
+
+                        if let Some(addr_size) = addr_size {
+                            if addr_size != asize {
+                                panic!("Mixing address sizes in string instruction")
+                            }
+                        } else {
+                            addr_size = Some(asize);
+                        }
                     }
+                    _ => unreachable!("Illegal operand for instruction"),
+                },
+                X86OperandEncoding::Rel(sz) => match op {
+                    Operand::Immediate(val) => imm = Some((*val as i64, sz.bits())),
+                    Operand::RelSymbol(reloc_sym, disp) => {
+                        imm_sym = Some(*reloc_sym);
+                        imm = Some((disp.map_or(0, NonZero::get), sz.bits()));
+                    }
+                    _ => todo!("illegal"),
                 },
                 X86OperandEncoding::Moff64 => todo!(),
                 X86OperandEncoding::AbsPtr(gpr_size) => todo!(),
-                X86OperandEncoding::Abs(gpr_size)  | X86OperandEncoding::I(gpr_size) => {
-                    match op {
-                        Operand::Immediate(val) => imm = Some((*val as i64, gpr_size.bits())),
-                        Operand::AbsSymbol(reloc_sym, disp) => {
-                            imm_sym = Some(*reloc_sym);
-                            imm = Some((disp.map_or(0, NonZero::get), gpr_size.bits()));
-                        },
-                        _ => todo!("illegal")
+                X86OperandEncoding::Abs(gpr_size) | X86OperandEncoding::I(gpr_size) => match op {
+                    Operand::Immediate(val) => imm = Some((*val as i64, gpr_size.bits())),
+                    Operand::AbsSymbol(reloc_sym, disp) => {
+                        imm_sym = Some(*reloc_sym);
+                        imm = Some((disp.map_or(0, NonZero::get), gpr_size.bits()));
                     }
+                    _ => todo!("illegal"),
                 },
-                X86OperandEncoding::M => {
-                    match op {
-                        Operand::Register(register) => {
-                            let r = register.downcast::<X86Register>().unwrap();
+                X86OperandEncoding::M => match op {
+                    Operand::Register(register) => {
+                        let r = register.downcast::<X86Register>().unwrap();
 
-                            if matches!(r.class(), X86RegisterClass::Word | X86RegisterClass::Double | X86RegisterClass::Quad | X86RegisterClass::Byte | X86RegisterClass::ByteRex) {
-                                rm_is_gpr = true;
-                            } else if let X86Register::ByteLegacy(0..4) = r {
-                                rm_is_gpr = true;
-                            } else if let X86Register::ByteLegacy(_) = r {
-                                use_byte_legacy = true;
-                            }
+                        if matches!(
+                            r.class(),
+                            X86RegisterClass::Word
+                                | X86RegisterClass::Double
+                                | X86RegisterClass::Quad
+                                | X86RegisterClass::Byte
+                                | X86RegisterClass::ByteRex
+                        ) {
+                            rm_is_gpr = true;
+                        } else if let X86Register::ByteLegacy(0..4) = r {
+                            rm_is_gpr = true;
+                        } else if let X86Register::ByteLegacy(_) = r {
+                            use_byte_legacy = true;
+                        }
 
-                            if let X86Register::ByteRex(4..) = r {
-                                rex.set_use_misc(true);
-                            }
+                        if let X86Register::ByteRex(4..) = r {
+                            rex.set_use_misc(true);
+                        }
 
-                            rex.set_base(r);
+                        rex.set_base(r);
 
-                            rm = Some(Rm::Reg(X86RegnoR::from_register(r)));
-                        },
-                        Operand::Memory(mem) => {
-                            if let Some(reg) = mem.addr.segment {
-                                let reg = reg.downcast::<X86Register>().unwrap();
-                                seg_override = Some(SegmentOverride::from_sreg(reg));
-                            }
+                        rm = Some(Rm::Reg(X86RegnoR::from_register(r)));
+                    }
+                    Operand::Memory(mem) => {
+                        if let Some(reg) = mem.addr.segment {
+                            let reg = reg.downcast::<X86Register>().unwrap();
+                            seg_override = Some(SegmentOverride::from_sreg(reg));
+                        }
 
-                            let disp = Disp{sym: mem.addr.sym, disp: mem.addr.disp.map_or(0, NonZero::get).try_into().expect("Out of range displacement")};
+                        let disp = Disp {
+                            sym: mem.addr.sym,
+                            disp: mem
+                                .addr
+                                .disp
+                                .map_or(0, NonZero::get)
+                                .try_into()
+                                .expect("Out of range displacement"),
+                        };
 
-                            let rdisp = mem.addr.sym.zip(mem.addr.disp).map(|_| disp);
+                        let rdisp = mem.addr.sym.zip(mem.addr.disp).map(|_| disp);
 
-                            rm = Some(match (mem.addr.base.and_then(Register::downcast::<X86Register>), mem.addr.index.and_then(Register::downcast::<X86Register>), mem.addr.scale.get(), mem.addr.rel) {
-                                (None, None, 1, true) => {
-                                    Rm::Rel(disp)
-                                }
-                                (None, None, 1, false) => {
-                                    Rm::Abs(disp)
-                                }
-                                (Some(X86Register::Word(base)), Some(X86Register::Word(index)), 1, false) => {
+                        rm = Some(
+                            match (
+                                mem.addr.base.and_then(Register::downcast::<X86Register>),
+                                mem.addr.index.and_then(Register::downcast::<X86Register>),
+                                mem.addr.scale.get(),
+                                mem.addr.rel,
+                            ) {
+                                (None, None, 1, true) => Rm::Rel(disp),
+                                (None, None, 1, false) => Rm::Abs(disp),
+                                (
+                                    Some(X86Register::Word(base)),
+                                    Some(X86Register::Word(index)),
+                                    1,
+                                    false,
+                                ) => {
                                     rm_is_gpr = true;
-                                    Rm::IndexLegacy(GprName::from_regno(base), GprName::from_regno(index), rdisp)
+                                    Rm::IndexLegacy(
+                                        GprName::from_regno(base),
+                                        GprName::from_regno(index),
+                                        rdisp,
+                                    )
                                 }
-                                (Some(base @ (X86Register::Word(_) | X86Register::Double(_) | X86Register::Quad(_))), None, 1, false) => {
+                                (
+                                    Some(
+                                        base @ (X86Register::Word(_)
+                                        | X86Register::Double(_)
+                                        | X86Register::Quad(_)),
+                                    ),
+                                    None,
+                                    1,
+                                    false,
+                                ) => {
                                     rm_is_gpr = true;
                                     rex.set_base(base);
 
                                     Rm::Mem(X86RegnoR::from_register(base), rdisp)
                                 }
-                                (Some(base @ (X86Register::Double(_) | X86Register::Quad(_))), Some(index @ (X86Register::Double(_) | X86Register::Quad(_))), s @ (1 | 2 | 4 | 8), false) => {
+                                (
+                                    Some(base @ (X86Register::Double(_) | X86Register::Quad(_))),
+                                    Some(index @ (X86Register::Double(_) | X86Register::Quad(_))),
+                                    s @ (1 | 2 | 4 | 8),
+                                    false,
+                                ) => {
                                     match (base, index) {
-                                        (_, X86Register::Double(GprName::SP_REGNO)|X86Register::Quad(GprName::SP_REGNO)) => panic!("Cannot index by SP"),
-                                        (X86Register::Double(_), X86Register::Double(_))|(X86Register::Quad(_), X86Register::Quad(_)) => {}
-                                        _ => panic!("Cannot mix {base}+{index} in memory operand")
+                                        (
+                                            _,
+                                            X86Register::Double(GprName::SP_REGNO)
+                                            | X86Register::Quad(GprName::SP_REGNO),
+                                        ) => panic!("Cannot index by SP"),
+                                        (X86Register::Double(_), X86Register::Double(_))
+                                        | (X86Register::Quad(_), X86Register::Quad(_)) => {}
+                                        _ => panic!("Cannot mix {base}+{index} in memory operand"),
                                     }
 
                                     rm_is_gpr = true;
@@ -1429,9 +2004,17 @@ impl X86Opcode {
                                     Rm::Sib(sib, rdisp)
                                 }
 
-                                (None, Some(index @ (X86Register::Double(_) | X86Register::Quad(_))), s @ (1 | 2 | 4 | 8), false) => {
+                                (
+                                    None,
+                                    Some(index @ (X86Register::Double(_) | X86Register::Quad(_))),
+                                    s @ (1 | 2 | 4 | 8),
+                                    false,
+                                ) => {
                                     match (index) {
-                                        (X86Register::Double(GprName::SP_REGNO)|X86Register::Quad(GprName::SP_REGNO)) => panic!("Cannot index by SP"),
+                                        (X86Register::Double(GprName::SP_REGNO)
+                                        | X86Register::Quad(GprName::SP_REGNO)) => {
+                                            panic!("Cannot index by SP")
+                                        }
                                         _ => {}
                                     }
 
@@ -1446,8 +2029,16 @@ impl X86Opcode {
                                     Rm::Sib(sib, rdisp)
                                 }
 
-                                (Some(base @ (X86Register::Double(_) | X86Register::Quad(_))), Some(index @ (X86Register::Xmm(_) | X86Register::Ymm(_) | X86Register::Zmm(_))), s @ (1 | 2 | 4 | 8), false) => {
-
+                                (
+                                    Some(base @ (X86Register::Double(_) | X86Register::Quad(_))),
+                                    Some(
+                                        index @ (X86Register::Xmm(_)
+                                        | X86Register::Ymm(_)
+                                        | X86Register::Zmm(_)),
+                                    ),
+                                    s @ (1 | 2 | 4 | 8),
+                                    false,
+                                ) => {
                                     let sz = index.xmm_size().unwrap();
 
                                     if Some(sz) != xmm_sz.or(force_xmm_sz) {
@@ -1467,7 +2058,16 @@ impl X86Opcode {
                                     Rm::Sib(sib, rdisp)
                                 }
 
-                                (None, Some(index @ (X86Register::Xmm(_) | X86Register::Ymm(_) | X86Register::Zmm(_))), s @ (1 | 2 | 4 | 8), false) => {
+                                (
+                                    None,
+                                    Some(
+                                        index @ (X86Register::Xmm(_)
+                                        | X86Register::Ymm(_)
+                                        | X86Register::Zmm(_)),
+                                    ),
+                                    s @ (1 | 2 | 4 | 8),
+                                    false,
+                                ) => {
                                     let sz = index.xmm_size().unwrap();
 
                                     if Some(sz) != xmm_sz.or(force_xmm_sz) {
@@ -1477,7 +2077,8 @@ impl X86Opcode {
 
                                     let scale = s.trailing_zeros();
 
-                                    let sib = Sib::vindex_only(Scale::from_bits(scale as u8), index);
+                                    let sib =
+                                        Sib::vindex_only(Scale::from_bits(scale as u8), index);
 
                                     rm_is_gpr = true;
                                     is_vsib = true;
@@ -1485,156 +2086,198 @@ impl X86Opcode {
                                     Rm::Sib(sib, rdisp)
                                 }
                                 _ => panic!("Invalid register operand"),
-                            });
-                        },
-                        _ => panic!("Invalid operand for instruction")
-                        
+                            },
+                        );
                     }
+                    _ => panic!("Invalid operand for instruction"),
                 },
-                X86OperandEncoding::R => {
-                    match op {
-                        Operand::Register(register) => {
-                            let r = register.downcast::<X86Register>().unwrap();
+                X86OperandEncoding::R => match op {
+                    Operand::Register(register) => {
+                        let r = register.downcast::<X86Register>().unwrap();
 
-                            rex.set_reg(r);
+                        rex.set_reg(r);
 
-                            reg = Some(X86RegnoR::from_register(r));
-                        },
-                        _ => panic!("Invalid operand for instruction")
+                        reg = Some(X86RegnoR::from_register(r));
                     }
+                    _ => panic!("Invalid operand for instruction"),
                 },
-                X86OperandEncoding::O => {
-                    match op {
-                        Operand::Register(register) => {
-                            let r = register.downcast::<X86Register>().unwrap();
+                X86OperandEncoding::O => match op {
+                    Operand::Register(register) => {
+                        let r = register.downcast::<X86Register>().unwrap();
 
-                            rex.set_base(r);
+                        rex.set_base(r);
 
-                            opreg = Some(X86RegnoR::from_register(r));
-                        },
-                        _ => panic!("Invalid operand for instruction")
+                        opreg = Some(X86RegnoR::from_register(r));
                     }
+                    _ => panic!("Invalid operand for instruction"),
                 },
-                X86OperandEncoding::Im4 => {
-                    match op {
-                        Operand::Register(register) => {
-                            let r = register.downcast::<X86Register>().unwrap();
+                X86OperandEncoding::Im4 => match op {
+                    Operand::Register(register) => {
+                        let r = register.downcast::<X86Register>().unwrap();
 
-                            is4_reg = Some(X86RegnoV::from_register(r));
-                        },
-                        _ => panic!("Invalid operand for instruction")
+                        is4_reg = Some(X86RegnoV::from_register(r));
                     }
+                    _ => panic!("Invalid operand for instruction"),
                 },
-                X86OperandEncoding::V => {
-                    match op {
-                        Operand::Register(register) => {
-                            let r = register.downcast::<X86Register>().unwrap();
+                X86OperandEncoding::V => match op {
+                    Operand::Register(register) => {
+                        let r = register.downcast::<X86Register>().unwrap();
 
-                            vec = Some(X86RegnoV::from_register(r));
-                        },
-                        _ => panic!("Invalid operand for instruction")
+                        vec = Some(X86RegnoV::from_register(r));
                     }
+                    _ => panic!("Invalid operand for instruction"),
                 },
-                X86OperandEncoding::K => {
-                    match op {
-                        Operand::Register(register) => {
-                            let r = register.downcast::<X86Register>().unwrap();
+                X86OperandEncoding::K => match op {
+                    Operand::Register(register) => {
+                        let r = register.downcast::<X86Register>().unwrap();
 
-                            if r.regno() >= 8 {
-                                panic!("Cannot encode >8 registers in k field")
-                            }
+                        if r.regno() >= 8 {
+                            panic!("Cannot encode >8 registers in k field")
+                        }
 
-                            kreg = Some(X86RegnoR::from_register(r));
-                        },
-                        _ => panic!("Invalid operand for instruction")
+                        kreg = Some(X86RegnoR::from_register(r));
                     }
+                    _ => panic!("Invalid operand for instruction"),
                 },
             }
         }
 
         let rrex = if rex.need_rex() { Some(rex) } else { None };
 
-        let modrm = rm.map(|rm| ModRM{
+        let modrm = rm.map(|rm| ModRM {
             rex: rrex,
             reg: reg.unwrap_or(X86RegnoR::new(0)),
-            rm
+            rm,
         });
 
         let ops = 'a: {
             for pfx in op.encoding_prefixes {
-                break 'a match (pfx, rex.is_rex2(), vec, modrm, opreg, is4_reg, kreg, is_vsib) {
-                    (X86EncodingPrefix::Default, _, None, None, None, None, None, false) => X86OpEncoding::None,
-                    (X86EncodingPrefix::Default, _, None, None, Some(opreg), None, None, false) => X86OpEncoding::OpReg(rex, opreg),
-                    (X86EncodingPrefix::Default, _, None, Some(modrm), None, None, None, false) => X86OpEncoding::ModRM(modrm),
-                    (X86EncodingPrefix::Vex { w }, false, vreg, Some(mut modrm), None, None, None, _) => {
+                break 'a match (
+                    pfx,
+                    rex.is_rex2(),
+                    vec,
+                    modrm,
+                    opreg,
+                    is4_reg,
+                    kreg,
+                    is_vsib,
+                ) {
+                    (X86EncodingPrefix::Default, _, None, None, None, None, None, false) => {
+                        X86OpEncoding::None
+                    }
+                    (X86EncodingPrefix::Default, _, None, None, Some(opreg), None, None, false) => {
+                        X86OpEncoding::OpReg(rex, opreg)
+                    }
+                    (X86EncodingPrefix::Default, _, None, Some(modrm), None, None, None, false) => {
+                        X86OpEncoding::ModRM(modrm)
+                    }
+                    (
+                        X86EncodingPrefix::Vex { w },
+                        false,
+                        vreg,
+                        Some(mut modrm),
+                        None,
+                        None,
+                        None,
+                        _,
+                    ) => {
                         if let Some(vreg) = vreg {
                             if vreg.get() > 15 {
-                                continue
+                                continue;
                             }
                         }
                         modrm.rex.get_or_insert_with(Rex::new).set_W(*w);
                         X86OpEncoding::Vex(xmm_sz.unwrap_or(XmmSize::Xmm), vreg, modrm)
-                    },
-                    (X86EncodingPrefix::Vex { w }, false, Some(vreg), Some(mut modrm), None, Some(is4_reg), None, _) => {
+                    }
+                    (
+                        X86EncodingPrefix::Vex { w },
+                        false,
+                        Some(vreg),
+                        Some(mut modrm),
+                        None,
+                        Some(is4_reg),
+                        None,
+                        _,
+                    ) => {
                         if vreg.get() > 15 {
-                            continue
+                            continue;
                         }
                         modrm.rex.get_or_insert_with(Rex::new).set_W(*w);
                         X86OpEncoding::VexIs4(xmm_sz.unwrap_or(XmmSize::Xmm), vreg, is4_reg, modrm)
                     }
-                    (X86EncodingPrefix::Evex { evex_kind }, _,  vec, Some(mut modrm), None, None, kreg, is_vsib) => {
-
+                    (
+                        X86EncodingPrefix::Evex { evex_kind },
+                        _,
+                        vec,
+                        Some(mut modrm),
+                        None,
+                        None,
+                        kreg,
+                        is_vsib,
+                    ) => {
                         let rex = modrm.rex.get_or_insert_with(Rex::new);
 
-                        if use_byte_legacy {
-
-                        }
-
+                        if use_byte_legacy {}
 
                         let evex = match (evex_kind, is_vsib) {
                             (X86EvexEncodingKind::Avx512 { w, b }, false) => {
                                 rex.set_W(*w);
 
-                                EvexExtra::Avx512 { width: xmm_sz.unwrap_or(XmmSize::Xmm), k: kreg.unwrap_or(const{ X86RegnoR::new(0)}), z: mask_zero, b: *b, vec }
-                            },
-                            (X86EvexEncodingKind::Avx512 {w, b}, true) => {
+                                EvexExtra::Avx512 {
+                                    width: xmm_sz.unwrap_or(XmmSize::Xmm),
+                                    k: kreg.unwrap_or(const { X86RegnoR::new(0) }),
+                                    z: mask_zero,
+                                    b: *b,
+                                    vec,
+                                }
+                            }
+                            (X86EvexEncodingKind::Avx512 { w, b }, true) => {
                                 if vec.is_some() {
                                     panic!("Cannot encode a V operand for a VSIB instruciton")
                                 }
                                 rex.set_W(*w);
 
-                                EvexExtra::EvexVidx { width: xmm_sz.unwrap_or(XmmSize::Xmm), k: kreg.unwrap_or(const{ X86RegnoR::new(0)}), z: mask_zero, b: *b }
+                                EvexExtra::EvexVidx {
+                                    width: xmm_sz.unwrap_or(XmmSize::Xmm),
+                                    k: kreg.unwrap_or(const { X86RegnoR::new(0) }),
+                                    z: mask_zero,
+                                    b: *b,
+                                }
                             }
                             (X86EvexEncodingKind::VexPromoted { w, nf }, false) => {
                                 rex.set_W(*w);
 
-                                EvexExtra::ExtVex { width: xmm_sz.unwrap_or(XmmSize::Xmm), nf: *nf, vec }
-                            },
+                                EvexExtra::ExtVex {
+                                    width: xmm_sz.unwrap_or(XmmSize::Xmm),
+                                    nf: *nf,
+                                    vec,
+                                }
+                            }
                             (X86EvexEncodingKind::LegacyPromoted { nf }, false) => {
                                 EvexExtra::ExtLegacy { nf: *nf, ndd: vec }
-                            },
-                            _ => panic!("Cannot encode vsib for this instruction")
+                            }
+                            _ => panic!("Cannot encode vsib for this instruction"),
                         };
 
                         X86OpEncoding::Evex(evex, modrm)
                     }
-                    _ => continue
-                }
+                    _ => continue,
+                };
             }
             unreachable!()
         };
 
-        X86Instruction { 
-            mode, 
-            legacy_prefix: leg_prefix, 
-            sprefix: seg_override, 
-            op_size: op.op_size.or(op_size), 
-            default_op_size: Some(op.def_op_size), 
-            addr_size: addr_size.unwrap_or_else(|| mode.largest_gpr()), 
-            map, 
-            sse_prefix, 
-            opcode, 
-            ops: ops, 
+        X86Instruction {
+            mode,
+            legacy_prefix: leg_prefix,
+            sprefix: seg_override,
+            op_size: op.op_size.or(op_size),
+            default_op_size: Some(op.def_op_size),
+            addr_size: addr_size.unwrap_or_else(|| mode.largest_gpr()),
+            map,
+            sse_prefix,
+            opcode,
+            ops: ops,
             imm: imm,
             immsym: imm_sym,
         }
@@ -1841,7 +2484,8 @@ impl X86 {
                 | X86Register::ExtControl(_)
                 | X86Register::X87SysReg(_)
                 | X86Register::SseSysReg(_)
-                | X86Register::SegmentBase(_) => {
+                | X86Register::SegmentBase(_)
+                | X86Register::Flags(_) => {
                     panic!("Cannot support zeroinit of these registers")
                 }
             },
@@ -1880,6 +2524,7 @@ impl X86 {
                     X86Register::X87SysReg(_) | X86Register::SseSysReg(_) => {
                         panic!("Cannot move to a fsw/fcw/ftw/mxcsr (need to use read)")
                     }
+                    X86Register::Flags(_) => panic!("Cannot move to flags register"),
                 }
             }
             XvaOpcode::ComputeAddr { base, size, index } => todo!(),
@@ -1942,6 +2587,21 @@ impl X86 {
             XvaOpcode::Read(xva_operand) => todo!(),
             XvaOpcode::UMul { left, right } => todo!(),
             XvaOpcode::SMul { left, right } => todo!(),
+        }
+    }
+
+    fn cmp_to_cc(cmp: Comparison) -> ConditionCode {
+        match cmp {
+            Comparison::Equal => ConditionCode::Zero,
+            Comparison::NotEqual => ConditionCode::NotZero,
+            Comparison::SignedLt => ConditionCode::Less,
+            Comparison::UnsignedLt => ConditionCode::Carry,
+            Comparison::SignedGt => ConditionCode::Greater,
+            Comparison::UnsignedGt => ConditionCode::Above,
+            Comparison::SignedLe => ConditionCode::LessEqual,
+            Comparison::UnsignedLe => ConditionCode::BelowEqual,
+            Comparison::SignedGe => ConditionCode::GreaterEqual,
+            Comparison::UnsignedGe => ConditionCode::NotCarry,
         }
     }
 }
@@ -2092,12 +2752,51 @@ impl CompilerSpec for X86 {
                 Instruction::new(Opcode::new(opcode), oprs)
             }
             XvaStatement::Write(xva_operand, ty, xva_register) => todo!("write"),
+            XvaStatement::Branch(cmp, sym) => match cmp {
+                crate::xva::BranchCmp::Compare(cmp, r, op) => {
+                    let r = Self::areg(*r);
+
+                    let opr = match op {
+                        XvaOperand::Register(r) => Operand::Register(Register::new(Self::areg(*r))),
+                        XvaOperand::Const(c) => c.to_readable(
+                            context.local_address_kind,
+                            context.global_address_kind,
+                            mode.supports_rel_addr(),
+                            Some(r.size(mode) as usize),
+                        ),
+                        XvaOperand::FrameAddr(_) => todo!(),
+                    };
+
+                    let mut ops = Vec::new();
+
+                    ops.push(XvaStatement::RawInstr(Instruction::new(
+                        X86Opcode::Cmp,
+                        vec![Operand::Register(Register::new(r)), opr],
+                    )));
+
+                    ops.push(XvaStatement::RawInstr(Instruction::new(
+                        X86Opcode::Jcc(Self::cmp_to_cc(*cmp)),
+                        vec![Operand::RelSymbol(
+                            RelocSym {
+                                sym: *sym,
+                                kind: context.local_address_kind,
+                            },
+                            None,
+                        )],
+                    )));
+
+                    *stmt = XvaStatement::Elaborated(ops);
+
+                    return;
+                }
+                crate::xva::BranchCmp::Test(xva_register) => todo!(),
+            },
             XvaStatement::Jump(symbol) => Instruction::new(
                 Opcode::new(X86Opcode::Jump),
                 vec![Operand::RelSymbol(
                     RelocSym {
                         sym: *symbol,
-                        kind: AddressKind::Default,
+                        kind: context.local_address_kind,
                     },
                     None,
                 )],
